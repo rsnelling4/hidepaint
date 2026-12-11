@@ -2,20 +2,21 @@
 
 A multiplayer VR hide-and-seek game for Meta Quest 3/3S that runs in the Quest browser (WebXR).
 One player is the **monster**. Everyone else **hides**, and can **paint their body** to blend into the world.
-Everyone carries a **flashlight**, and the **monster** also has a one-use **radar**. Score points by surviving or catching:
-**the first player to 1000 points wins the match**.
+Before each round there's a **shop**: spend **coins** on gear like a flashlight, speed boots, a radar, a freeze gun or an invisibility cloak.
+Score points by surviving or catching: **the first player to 1000 points wins the match**.
 
 ## How a round works
 Up to **12 players per room: 1 monster and up to 11 hiders**. The default `public` room overflows
 automatically into `public-2`, `public-3`, and so on. Named rooms (for playing with friends) are capped at 12.
 
 1. **Lobby / countdown**: when 2+ players are in a room, a 10 s countdown starts. Paint your camo.
-2. **Hide (45 s)**: one player becomes the monster, locked blindfolded in the cage at the north end.
-   The monster **rotates every round**: whoever has gone longest without being the monster is next, so everyone gets a turn.
-3. **Hunt (5 min)**: the monster hunts. Touch a hider with your hands to catch them. Caught hiders become
+2. **Shop (20 s)**: one player becomes the monster (it **rotates every round**: whoever has gone longest without being the
+   monster is next). Everyone spends coins on gear for this round, then presses **Ready**. The shop closes early once everyone is ready.
+3. **Hide (45 s)**: the monster is locked blindfolded in the cage at the north end while the hiders hide.
+4. **Hunt (5 min)**: the monster hunts. Touch a hider with your hands to catch them. Caught hiders become
    invisible ghosts and spectate until the next round. There is only ever one monster.
-4. The monster wins the round if everyone is caught. The hiders win if anyone survives the timer.
-5. **Scoreboard** after every round. Then the next monster takes over.
+5. The monster wins the round if everyone is caught. The hiders win if anyone survives the timer.
+6. **Scoreboard** after every round (with the coins you earned). Then the next monster takes over.
 
 ### Points
 | | |
@@ -24,19 +25,43 @@ automatically into `public-2`, `public-3`, and so on. Named rooms (for playing w
 | Monster catches a hider | **+100** |
 | First to **1000** | **wins the match**; scores reset and a new match starts |
 
-### Gear (inventory: on your left wrist in VR, bottom-left on desktop)
-- **Flashlight** (everyone): left trigger / F. Lights up dark places, but other players can see your beam.
-- **Radar** (monster, **once per round**, unlocks **15 s into the hunt**): X / R. A sonar sweep shows a red smear in the rough
-  **direction** of every hider (no distance), and of any decoy someone has set down. Hiders hear the ping.
+### Coins
+Coins are separate from points: points win matches, coins buy gear. You start with **50 coins**, and your coins are kept between
+rounds and matches (and if you reconnect from the same browser while the server is running).
+| | |
+|---|---|
+| Hider still free, every 30 s of the hunt | **+5** |
+| Hider survives the whole round | **+20** |
+| Monster catches a hider | **+20** |
+| Monster catches everyone | **+30** |
+| Everyone who played the round | **+10** |
+
+A hider who survives a full round earns about 80 coins, so the cheap items are affordable every round and the big ones take saving up.
+All the numbers are at the top of server.js (CFG and SHOP_ITEMS) if you want to rebalance.
+
+### The shop (gear lasts one round)
+Point at an item and pull the trigger (VR), or click it / press its number (desktop). Click something you own to get your coins back.
+| Item | Who | Cost | What it does |
+|---|---|---|---|
+| Flashlight | everyone | 15 | Lights up dark places (left trigger / F). Other players can see your beam. |
+| Jump Boots | everyone | 30 | Jump about 2.2 m instead of 1.2 m. |
+| Speed Boots | everyone | 40 | Lets you sprint (swing your arms / Shift). **Without them you can't sprint.** |
+| Radar | monster | 60 | One sonar ping, unlocks 15 s into the hunt (X / R). A red smear shows the rough **direction** of each hider (no distance), and of any decoy set down. |
+| Blind Grenade | hiders | 90 | Throw it (lands ~9 m ahead, aim up to throw further). If the monster is within 6 m of the blast, their screen goes white for 4 s. |
+| Freeze Gun | everyone | 120 | One shot (aim and fire, range ~20 m). The player you hit can't move for 3 s, and a frozen monster can't catch anyone. |
+| Invisibility Cloak | hiders | 200 | 10 s invisible to the monster: no body, no footsteps, no flashlight, not on the radar. You can still be caught if the monster bumps into you. |
+
+In the lobby and between rounds the flashlight and both pairs of boots are free to try.
+Your inventory (left wrist in VR, bottom-left on desktop) shows your coins and gear.
 
 **Stealth (the hiders' counter):** the moment the radar pings, every hider gets **3 seconds of stealth**: invisible to the
 monster, silent, and impossible to catch. The radar shows where you *were*, so use those 3 seconds to get away.
 
-**Speed:** hiders walk a little faster than the monster (3.5 vs 3.0 m/s). The monster's sprint is stronger
-(5.4 vs 4.6 m/s), so it has to save its sprint for the chase.
+**Speed:** hiders walk a little faster than the monster (3.5 vs 3.0 m/s). With speed boots the monster's sprint is stronger
+(5.4 vs 4.6 m/s), so a monster without boots has to rely on finding hiders, not chasing them.
 
 ### Jumping and climbing
-Jump with **A** (VR) or **Space** (desktop), about 1.2 m. **Climb** ladders, crates, hay, tree trunks, boulders, the tractor and the
+Jump with **A** (VR) or **Space** (desktop), about 1.2 m (2.2 m with jump boots). **Climb** ladders, crates, hay, tree trunks, boulders, the tractor and the
 cave: in VR grab them with **grip** and pull yourself up; on desktop hold **Space** against them and you'll climb up and step on top.
 Hide up in the leaves of a broadleaf tree, on top of a crate stack, or crouched in the watchtower.
 
@@ -82,7 +107,7 @@ Everything is generated in code (no downloaded models or image files):
 | | Quest controllers | Desktop (for testing) |
 |---|---|---|
 | Move | Left stick | WASD |
-| Sprint (short burst, then recharges) | Swing your arms while moving | Hold Shift |
+| Sprint (needs speed boots; short burst, then recharges) | Swing your arms while moving | Hold Shift |
 | Turn | Right stick (snap) | Mouse (click to capture) |
 | Crouch / hide in bushes | Crouch in real life | Hold C |
 | Open/close paint booth | Y or B | P |
@@ -94,7 +119,10 @@ Everything is generated in code (no downloaded models or image files):
 | Spin mannequin | Right stick | Q / E |
 | Catch (monster) | Touch a hider with your hand | Click a hider within 2 m |
 | Flashlight on/off | Left trigger | F (outside the paint booth) |
-| Radar (monster, once per round, after 15 s) | X | R |
+| Shop: buy / refund an item | Point + trigger | Click it, or press 1-7 |
+| Shop: ready | Point at READY + trigger | Enter |
+| Radar (if bought) | X | R |
+| Freeze gun / grenade / cloak (if bought) | Left stick click picks one, right trigger uses it | X / T / V |
 | Jump | A (or click the right stick) | Space (tap) |
 | Climb | Grip a ladder/crate/tree/rock and pull | Hold Space against it |
 
@@ -135,7 +163,8 @@ public/js/paint.js   paint booth (mannequin, palette, colour picker)
 public/js/hud.js     head-locked HUD + monster blindfold
 public/js/lighting.js  flashlights + dark areas (shader patch on every material)
 public/js/flashlight.js torches, visible beams
-public/js/ui.js       radar, inventory panel, scoreboard
+public/js/ui.js       radar, inventory panel, shop, scoreboard
+public/js/fx.js       freeze beams, ice blocks, blind grenade
 public/js/audio.js   synthesized sound effects
 public/js/net.js     WebSocket client
 ```

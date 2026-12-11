@@ -17,18 +17,43 @@ const CFG = {
   MAX_PLAYERS: 12,               // 1 monster + up to 11 hiders
   COUNTDOWN: FAST ? 2 : 10,      // seconds before a round starts
   HIDE: FAST ? 3 : 45,           // hiders hide, monster is blindfolded in its cage
-  HUNT: FAST ? 12 : 300,         // monster hunts
+  HUNT: Number(process.env.HUNT_SECS) || (FAST ? 12 : 300),         // monster hunts
   BONUS_EVERY: FAST ? 5 : 120,   // hiders still free after every 2 minutes of hunting...
   BONUS_PTS: 100,                // ...get this many points
   CATCH_PTS: 100,                // monster: points per hider caught
-  WIN_SCORE: FAST ? 300 : 1000,  // first player to this many points wins the match
+  WIN_SCORE: Number(process.env.WIN_SCORE) || (FAST ? 300 : 1000),  // first player to this many points wins the match
   RADAR_SHOW: 6,                 // how long the monster's radar sweep shows blips (s)
   RADAR_DELAY: FAST ? 2 : 15,    // radar unlocks this long into the hunt (s)
   RADAR_FUZZ: 0.45,              // blips are off by up to this much (radians, ~25 deg): a general direction only
   STEALTH: 3,                    // when the radar fires, hiders get this long to slip away unseen + uncatchable (s)
   END: FAST ? 4 : 12,            // scoreboard
   TAG_RANGE: 2.5,                // server-side sanity check for catches (m)
+  // ---- shop + coins (coins are separate from match points and are kept between rounds and matches)
+  SHOP: Number(process.env.SHOP_SECS) || (FAST ? 8 : 20),           // pre-round shop (ends early when everyone presses Ready)
+  START_COINS: Number(process.env.START_COINS) || 50,               // new players can afford one cheap item
+  COIN_EVERY: FAST ? 2 : 30,     // hiders still free get COIN_TICK coins this often during the hunt
+  COIN_TICK: 5,
+  COIN_SURVIVE: 20,              // hiders still free when the timer runs out
+  COIN_CATCH: 20,                // monster, per catch
+  COIN_SWEEP: 30,                // monster caught everyone
+  COIN_PLAY: 10,                 // everyone who played the round
+  FREEZE_MS: 3000, FREEZE_RANGE: 22,
+  BLIND_MS: 4000, BLIND_RADIUS: 6, GRENADE_RANGE: 11, GRENADE_FUSE: 900,
+  CLOAK_MS: 10000,
 };
+// What the shop sells. Gear lasts one round; "use" items work once.
+const SHOP_ITEMS = [
+  { id: 'flash', name: 'Flashlight', cost: 15, roles: ['hider', 'monster'], desc: 'See in the dark areas' },
+  { id: 'jump', name: 'Jump Boots', cost: 30, roles: ['hider', 'monster'], desc: 'Jump almost twice as high' },
+  { id: 'speed', name: 'Speed Boots', cost: 40, roles: ['hider', 'monster'], desc: 'Sprint (Shift / swing your arms)' },
+  { id: 'radar', name: 'Radar', cost: 60, roles: ['monster'], desc: 'One ping: rough direction of hiders', use: true },
+  { id: 'grenade', name: 'Blind Grenade', cost: 90, roles: ['hider'], desc: 'Throw it: blinds the monster 4s', use: true },
+  { id: 'freeze', name: 'Freeze Gun', cost: 120, roles: ['hider', 'monster'], desc: 'One shot: freezes your target 3s', use: true },
+  { id: 'cloak', name: 'Invisibility Cloak', cost: 200, roles: ['hider'], desc: 'Invisible to the monster for 10s', use: true },
+];
+const SHOP_BY_ID = new Map(SHOP_ITEMS.map((i) => [i.id, i]));
+// Coins survive a reconnect (same browser) while the server keeps running.
+const bank = new Map();
 const TICK_MS = 1000 / 15;
 const SPAWN = { monster: { x: 0, z: 27, yaw: 0 }, hider: { x: 0, z: 0 } };
 
@@ -150,7 +175,29 @@ function dropHeld(p, send = true) {
   if (send) broadcast(p.room, itemsMsg(p.room));
 }
 
-const inRound = (room) => room.phase === 'hide' || room.phase === 'hunt';
+const inRound = (room) => room.phase === 'shop' || room.phase === 'hide' || room.phase === 'hunt';
+
+// ---------------------------------------------------------------- coins + gear
+// Outside a round (lobby, countdown, scoreboard) the basics are free to try out.
+const hasGear = (p, id) => !inRound(p.room) || p.gear.has(id);
+function wallet(p, extra) {
+  send(p.ws, { t: 'wallet', coins: p.coins, gear: [...p.gear], uses: p.uses, ready: p.ready, ...extra });
+}
+function coin(p, n, why) {
+  p.coins += n;
+  p.roundCoins += n;
+  bank.delete(p.token);
+  bank.set(p.token, p.coins);
+  if (bank.size > 5000) bank.delete(bank.keys().next().value);
+  wallet(p, { gain: n, why });
+}
+function clearGear(p) {
+  p.gear = new Set();
+  p.uses = {};
+  p.ready = false;
+  p.cloakUntil = p.frozenUntil = p.blindUntil = 0;
+}
+const opposite = (a, b) => (a.role === 'monster' && b.role === 'hider') || (a.role === 'hider' && b.role === 'monster');
 
 function setPhase(room, phase, seconds) {
   room.phase = phase;
@@ -166,13 +213,12 @@ function broadcastGame(room) {
     phase: room.phase,
     left: Math.max(0, room.phaseEnd - t),
     bonus: room.phase === 'hunt' ? Math.max(0, room.nextBonus - t) : null, // ms until hiders' next +100
-    radar: room.radarUsed ? 0 : 1, // monster's radar still available this round
     radarIn: room.phase === 'hunt' ? Math.max(0, room.radarAt - t) : null, // ms until the radar unlocks
     winner: room.winner,
     min: CFG.MIN_PLAYERS,
     target: CFG.WIN_SCORE,
-    // [id, name, role, score]
-    players: [...room.players.values()].map((p) => [p.id, p.name, p.role, p.score]),
+    // [id, name, role, score, ready in the shop]
+    players: [...room.players.values()].map((p) => [p.id, p.name, p.role, p.score, p.ready ? 1 : 0]),
   });
 }
 
@@ -202,15 +248,23 @@ function startRound(room) {
   const monster = pickMonster(room);
   monster.monsterRound = room.round;
   room.winner = null;
-  room.radarUsed = false;
   resetItems(room);
   for (const p of list) {
     p.role = p === monster ? 'monster' : 'hider';
     p.roundPts = 0;
+    p.roundCoins = 0;
+    p.playedRound = room.round;
+    clearGear(p);
     spawnPlayer(p, p.role);
   }
+  setPhase(room, 'shop', CFG.SHOP);
+  for (const p of list) wallet(p);
+  broadcast(room, { t: 'event', kind: 'shop', msg: `${monster.name} is the MONSTER! Shop is open` });
+}
+
+function startHide(room) {
   setPhase(room, 'hide', CFG.HIDE);
-  broadcast(room, { t: 'event', kind: 'start', msg: `${monster.name} is the MONSTER! Hide!` });
+  broadcast(room, { t: 'event', kind: 'start', msg: 'Hide! The monster is released soon' });
 }
 
 // ---------------------------------------------------------------- scoring
@@ -234,9 +288,10 @@ function endRound(room, winner, msg, matchWinner = null) {
   room.winner = winner;
   room.matchOver = !!matchWinner;
   setPhase(room, 'end', CFG.END);
+  for (const p of room.players.values()) if (p.playedRound === room.round) coin(p, CFG.COIN_PLAY, 'for playing');
   const rows = [...room.players.values()]
     .sort((a, b) => b.score - a.score || b.roundPts - a.roundPts)
-    .map((p) => [p.id, p.name, p.score, p.roundPts, p.role]);
+    .map((p) => [p.id, p.name, p.score, p.roundPts, p.role, p.playedRound === room.round ? p.roundCoins : 0]);
   broadcast(room, { t: 'scores', rows, winner, msg, target: CFG.WIN_SCORE, match: matchWinner ? [matchWinner.id, matchWinner.name] : null });
   broadcast(room, { t: 'event', kind: 'end', msg: matchWinner ? `${matchWinner.name} WINS THE MATCH!` : msg });
 }
@@ -248,7 +303,11 @@ function checkEnd(room) {
     if (p.role === 'hider') hiders++;
     else if (p.role === 'monster') monsters++;
   }
-  if (hiders === 0) { endRound(room, 'monster', 'The monster caught everyone!'); return true; }
+  if (hiders === 0) {
+    if (room.phase === 'hunt') for (const p of room.players.values()) if (p.role === 'monster') coin(p, CFG.COIN_SWEEP, 'caught everyone');
+    endRound(room, 'monster', 'The monster caught everyone!');
+    return true;
+  }
   if (monsters === 0) { endRound(room, 'hiders', 'The monster left - hiders win!'); return true; }
   return false;
 }
@@ -264,18 +323,29 @@ function updateRoom(room) {
       if (n < CFG.MIN_PLAYERS) setPhase(room, 'lobby', 0);
       else if (left <= 0) startRound(room);
       break;
+    case 'shop': {
+      if (checkEnd(room)) break;
+      const shoppers = [...room.players.values()].filter((p) => p.role === 'hider' || p.role === 'monster');
+      if (left <= 0 || shoppers.every((p) => p.ready)) startHide(room);
+      break;
+    }
     case 'hide':
       if (checkEnd(room)) break;
       if (left <= 0) {
         setPhase(room, 'hunt', CFG.HUNT);
         room.nextBonus = now() + CFG.BONUS_EVERY * 1000;
         room.radarAt = now() + CFG.RADAR_DELAY * 1000;
+        room.nextCoin = now() + CFG.COIN_EVERY * 1000;
         broadcastGame(room);
         broadcast(room, { t: 'event', kind: 'hunt', msg: 'The monster is loose!' });
       }
       break;
     case 'hunt':
       if (checkEnd(room)) break;
+      if (now() >= room.nextCoin) {
+        room.nextCoin += CFG.COIN_EVERY * 1000;
+        for (const p of room.players.values()) if (p.role === 'hider') coin(p, CFG.COIN_TICK, 'still hidden');
+      }
       if (now() >= room.nextBonus) {
         const free = [...room.players.values()].filter((p) => p.role === 'hider');
         for (const p of free) award(p, CFG.BONUS_PTS);
@@ -286,15 +356,18 @@ function updateRoom(room) {
         if (checkMatch(room)) break;
       }
       if (left <= 0) {
-        const survivors = [...room.players.values()].filter((p) => p.role === 'hider').map((p) => p.name);
-        endRound(room, 'hiders', `Hiders survive! (${survivors.join(', ')})`);
+        const survivors = [...room.players.values()].filter((p) => p.role === 'hider');
+        for (const p of survivors) coin(p, CFG.COIN_SURVIVE, 'survived the round');
+        endRound(room, 'hiders', `Hiders survive! (${survivors.map((p) => p.name).join(', ')})`);
       }
       break;
     case 'end':
       if (left <= 0) {
         for (const p of room.players.values()) {
           p.role = 'lobby';
-          if (room.matchOver) p.score = 0; // new match
+          if (room.matchOver) p.score = 0; // new match (coins are kept)
+          clearGear(p); // gear only lasts one round
+          wallet(p);
           spawnPlayer(p, 'hider');
         }
         if (room.matchOver) broadcast(room, { t: 'event', kind: 'match', msg: 'New match! First to ' + CFG.WIN_SCORE + ' wins' });
@@ -349,14 +422,18 @@ function join(ws, m) {
     role: inRound(room) ? 'spectator' : 'lobby',
     pos: [0, 1.6, 0], yaw: 0, l: [0, 1, 0], r: [0, 1, 0],
     paint: validPaint(m.paint),
-    lastTag: 0, score: 0, roundPts: 0,
+    lastTag: 0, score: 0, roundPts: 0, roundCoins: 0, playedRound: -1,
+    token: typeof m.token === 'string' && /^[a-z0-9]{8,40}$/.test(m.token) ? m.token : 'anon' + nextId,
+    coins: CFG.START_COINS, gear: new Set(), uses: {}, ready: false, cloakUntil: 0, frozenUntil: 0, blindUntil: 0,
     flash: false, fd: [0, 0, -1], // flashlight on + pointing direction
     g: 0, // feet height (standing on crates, up a tree, ...)
     stealthUntil: 0,
     monsterRound: -1, // last round this player was the monster (-1 = never)
   };
+  if (bank.has(p.token)) p.coins = bank.get(p.token);
   room.players.set(p.id, p);
-  send(ws, { t: 'welcome', id: p.id, room: room.name, cfg: CFG });
+  send(ws, { t: 'welcome', id: p.id, room: room.name, cfg: CFG, shop: SHOP_ITEMS });
+  wallet(p);
   for (const o of room.players.values()) {
     if (o !== p && o.paint) send(ws, { t: 'paint', id: o.id, d: o.paint });
   }
@@ -375,7 +452,7 @@ function handle(p, m) {
       if (isVec(m.p)) p.pos = m.p;
       if (isNum(m.y)) p.yaw = m.y;
       if (isVec(m.l)) p.l = m.l;
-      p.flash = m.f === 1;
+      p.flash = m.f === 1 && hasGear(p, 'flash');
       if (isVec(m.fd)) p.fd = m.fd;
       if (isVec(m.r)) p.r = m.r;
       if (isNum(m.g)) p.g = Math.max(0, Math.min(12, m.g));
@@ -390,7 +467,7 @@ function handle(p, m) {
     }
     case 'tag': {
       if (room.phase !== 'hunt' || p.role !== 'monster') break;
-      if (now() - p.lastTag < 300) break;
+      if (now() - p.lastTag < 300 || now() < p.frozenUntil) break;
       const target = room.players.get(m.id);
       if (!target || target.role !== 'hider') break;
       if (dist2D(p.pos, target.pos) > CFG.TAG_RANGE) break;
@@ -400,6 +477,7 @@ function handle(p, m) {
       target.role = 'spectator'; // caught: watch the rest of the round as a ghost (only ever 1 monster)
       dropHeld(target);
       award(p, CFG.CATCH_PTS);
+      coin(p, CFG.COIN_CATCH, 'catch');
       broadcast(room, { t: 'event', kind: 'caught', id: target.id, msg: `${p.name} caught ${target.name}! +${CFG.CATCH_PTS}` });
       broadcastGame(room);
       if (!checkMatch(room)) checkEnd(room);
@@ -409,8 +487,9 @@ function handle(p, m) {
       // One sonar sweep per round, unlocked RADAR_DELAY into the hunt. Only the
       // monster receives positions, already fuzzed: a general direction, no distance.
       // Every hider gets STEALTH seconds to slip away (faded out + can't be caught).
-      if (room.phase !== 'hunt' || p.role !== 'monster' || room.radarUsed || now() < room.radarAt) break;
-      room.radarUsed = true;
+      if (room.phase !== 'hunt' || p.role !== 'monster' || !p.uses.radar || now() < room.radarAt) break;
+      p.uses.radar = 0;
+      wallet(p);
       const spots = [];
       const fuzz = (x, z) => {
         const dx = x - p.pos[0], dz = z - p.pos[2], d = Math.hypot(dx, dz);
@@ -420,13 +499,88 @@ function handle(p, m) {
       const until = now() + CFG.STEALTH * 1000;
       for (const o of room.players.values()) {
         if (o.role !== 'hider') continue;
-        spots.push(fuzz(o.pos[0], o.pos[2]));
+        if (now() >= o.cloakUntil) spots.push(fuzz(o.pos[0], o.pos[2])); // the cloak hides you from radar too
         o.stealthUntil = until;
       }
       for (const it of room.items) if (it.type === 'decoy' && it.placedBy && !it.holder) spots.push(fuzz(it.x, it.z)); // decoys fool it
       send(p.ws, { t: 'radar', spots, dur: CFG.RADAR_SHOW, stealth: CFG.STEALTH * 1000 });
       broadcast(room, { t: 'event', kind: 'radar', stealth: CFG.STEALTH * 1000, msg: 'RADAR PING! You have 3 seconds of stealth - move!' }, p.id);
       broadcastGame(room);
+      break;
+    }
+    // ---- pre-round shop
+    case 'buy': {
+      const item = SHOP_BY_ID.get(m.item);
+      if (room.phase !== 'shop' || !item) break;
+      let deny = null;
+      if (!item.roles.includes(p.role)) deny = p.role === 'monster' ? 'Hiders only' : 'Monster only';
+      else if (p.gear.has(item.id)) deny = 'You already have that';
+      else if (p.coins < item.cost) deny = `Not enough coins (need ${item.cost - p.coins} more)`;
+      if (deny) { wallet(p, { deny }); break; }
+      p.coins -= item.cost;
+      bank.set(p.token, p.coins);
+      p.gear.add(item.id);
+      if (item.use) p.uses[item.id] = 1;
+      wallet(p, { bought: item.id });
+      break;
+    }
+    case 'sell': { // changed your mind: full refund while the shop is open
+      const item = SHOP_BY_ID.get(m.item);
+      if (room.phase !== 'shop' || !item || !p.gear.has(item.id)) break;
+      p.coins += item.cost;
+      bank.set(p.token, p.coins);
+      p.gear.delete(item.id);
+      delete p.uses[item.id];
+      wallet(p, { sold: item.id });
+      break;
+    }
+    case 'ready': {
+      if (room.phase !== 'shop' || (p.role !== 'hider' && p.role !== 'monster')) break;
+      p.ready = m.v !== false;
+      wallet(p);
+      broadcastGame(room);
+      break;
+    }
+    // ---- active items
+    case 'use': {
+      if (room.phase !== 'hunt' || !p.uses[m.item] || now() < p.frozenUntil) { wallet(p); break; } // resync the client
+      if (m.item === 'cloak' && p.role === 'hider') {
+        p.uses.cloak = 0;
+        p.cloakUntil = now() + CFG.CLOAK_MS;
+        broadcast(room, { t: 'fx', kind: 'cloak', id: p.id, ms: CFG.CLOAK_MS });
+      } else if (m.item === 'freeze' && (p.role === 'hider' || p.role === 'monster')) {
+        p.uses.freeze = 0;
+        const target = room.players.get(m.id);
+        let hit = 0;
+        if (target && opposite(p, target) && dist2D(p.pos, target.pos) <= CFG.FREEZE_RANGE
+          && now() >= target.stealthUntil && !(p.role === 'monster' && now() < target.cloakUntil)) {
+          target.frozenUntil = now() + CFG.FREEZE_MS;
+          hit = target.id;
+        }
+        const to = isVec(m.to) ? m.to.map(r2) : p.pos;
+        broadcast(room, { t: 'fx', kind: 'zap', from: p.id, to, hit, ms: CFG.FREEZE_MS });
+        if (hit) broadcast(room, { t: 'event', kind: 'frozen', id: hit, msg: `${p.name} froze ${target.name}!` });
+      } else if (m.item === 'grenade' && p.role === 'hider') {
+        p.uses.grenade = 0;
+        let x = isNum(m.x) ? m.x : p.pos[0], z = isNum(m.z) ? m.z : p.pos[2];
+        const d = Math.hypot(x - p.pos[0], z - p.pos[2]);
+        if (d > CFG.GRENADE_RANGE) { x = p.pos[0] + (x - p.pos[0]) * CFG.GRENADE_RANGE / d; z = p.pos[2] + (z - p.pos[2]) * CFG.GRENADE_RANGE / d; }
+        x = r2(x); z = r2(z);
+        broadcast(room, { t: 'fx', kind: 'throw', from: p.id, x, z, fuse: CFG.GRENADE_FUSE });
+        setTimeout(() => {
+          if (rooms.get(room.name) !== room || room.phase !== 'hunt') return;
+          const ids = [];
+          for (const o of room.players.values()) {
+            if (o.role === 'monster' && Math.hypot(o.pos[0] - x, o.pos[2] - z) <= CFG.BLIND_RADIUS) {
+              o.blindUntil = now() + CFG.BLIND_MS;
+              ids.push(o.id);
+            }
+          }
+          broadcast(room, { t: 'fx', kind: 'bang', x, z, ids, ms: CFG.BLIND_MS });
+          if (ids.length) broadcast(room, { t: 'event', kind: 'blinded', msg: 'The monster is BLINDED - run!' });
+        }, CFG.GRENADE_FUSE);
+      } else break;
+      wallet(p);
       break;
     }
     case 'grab': {

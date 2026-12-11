@@ -107,7 +107,7 @@ export class Radar {
 export class Inventory {
   constructor(camera) {
     this.camera = camera;
-    Object.assign(this, canvasPlane(512, 220, 0.24, 0.103, 1003));
+    Object.assign(this, canvasPlane(512, 460, 0.24, 0.2156, 1003));
     this.key = '';
     this.attach(null);
   }
@@ -123,29 +123,45 @@ export class Inventory {
         this.mesh.rotation.set(-1.05, 0, 0);
       } else {
         this.mesh.scale.setScalar(1);
-        this.mesh.position.set(-0.43, -0.37, -0.7);
+        this.mesh.position.set(-0.43, -0.33, -0.7);
         this.mesh.rotation.set(0, 0, 0);
       }
     }
   }
 
-  // rows: [{icon, name, state, stateColor, hint}]
-  set(rows, visible) {
+  // rows: [{icon, name, state, stateColor, hint, selected}]. The panel is drawn
+  // from the top down, only as tall as it needs to be.
+  set(rows, visible, coins = null) {
     this.mesh.visible = visible;
     if (!visible) return;
-    const key = JSON.stringify(rows);
+    const key = JSON.stringify(rows) + coins;
     if (key === this.key) return;
     this.key = key;
     const { ctx, canvas } = this;
+    rows = rows.slice(0, 7);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.fillStyle = 'rgba(8, 12, 10, 0.7)';
-    ctx.beginPath(); ctx.roundRect(4, 4, canvas.width - 8, canvas.height - 8, 26); ctx.fill();
+    ctx.beginPath(); ctx.roundRect(4, 4, canvas.width - 8, 64 + Math.max(1, rows.length) * 54, 26); ctx.fill();
     ctx.fillStyle = '#9ab09e';
     ctx.font = 'bold 26px system-ui, sans-serif';
     ctx.textAlign = 'left';
     ctx.fillText('INVENTORY', 24, 38);
-    rows.slice(0, 3).forEach((r, i) => {
+    if (coins != null) {
+      drawCoin(ctx, canvas.width - 40, 29, 13);
+      ctx.fillStyle = '#ffd860'; ctx.textAlign = 'right';
+      ctx.fillText(String(coins), canvas.width - 62, 38);
+      ctx.textAlign = 'left';
+    }
+    if (!rows.length) {
+      ctx.fillStyle = '#889'; ctx.font = '26px system-ui, sans-serif';
+      ctx.fillText('Nothing - buy gear in the shop', 30, 92);
+    }
+    rows.forEach((r, i) => {
       const y = 86 + i * 54;
+      if (r.selected) {
+        ctx.fillStyle = 'rgba(125, 255, 138, 0.16)';
+        ctx.beginPath(); ctx.roundRect(12, y - 38, canvas.width - 24, 50, 12); ctx.fill();
+      }
       drawIcon(ctx, r.icon, 46, y - 8);
       ctx.fillStyle = '#fff';
       ctx.font = '600 30px system-ui, sans-serif';
@@ -163,10 +179,42 @@ export class Inventory {
   }
 }
 
+function drawCoin(ctx, x, y, r) {
+  ctx.fillStyle = '#e8b020'; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+  ctx.fillStyle = '#ffd860'; ctx.beginPath(); ctx.arc(x, y, r * 0.72, 0, 7); ctx.fill();
+  ctx.fillStyle = '#c08a10'; ctx.fillRect(x - r * 0.12, y - r * 0.45, r * 0.24, r * 0.9);
+}
+
+const boot = (ctx, color) => {
+  ctx.fillStyle = color;
+  ctx.beginPath(); ctx.moveTo(-10, -16); ctx.lineTo(2, -16); ctx.lineTo(2, 2); ctx.lineTo(16, 6); ctx.lineTo(16, 14); ctx.lineTo(-10, 14); ctx.closePath(); ctx.fill();
+};
+
 function drawIcon(ctx, icon, x, y) {
   ctx.save();
   ctx.translate(x, y);
-  if (icon === 'flash') {
+  if (icon === 'speed') {
+    boot(ctx, '#e0603a');
+    ctx.strokeStyle = '#ffd860'; ctx.lineWidth = 3;
+    for (const yy of [-8, 0, 8]) { ctx.beginPath(); ctx.moveTo(-22, yy); ctx.lineTo(-14, yy); ctx.stroke(); }
+  } else if (icon === 'jump') {
+    boot(ctx, '#4a90e0');
+    ctx.strokeStyle = '#ddd'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(-8, 14); for (let i = 0; i < 4; i++) ctx.lineTo(i % 2 ? -8 : 8, 17 + i * 2); ctx.stroke();
+  } else if (icon === 'grenade') {
+    ctx.fillStyle = '#4b5d3a'; ctx.beginPath(); ctx.arc(0, 3, 12, 0, 7); ctx.fill();
+    ctx.fillStyle = '#999'; ctx.fillRect(-4, -14, 8, 7);
+    ctx.strokeStyle = '#999'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(8, -12, 5, 0, 7); ctx.stroke();
+    ctx.fillStyle = '#fff6b0'; ctx.beginPath(); ctx.arc(0, 3, 4, 0, 7); ctx.fill();
+  } else if (icon === 'freeze') {
+    ctx.fillStyle = '#7a8a99'; ctx.fillRect(-16, -6, 24, 10); ctx.fillRect(-14, 2, 7, 12);
+    ctx.strokeStyle = '#9fe6ff'; ctx.lineWidth = 2.5;
+    for (let a = 0; a < 3; a++) { const r = a * Math.PI / 3; ctx.beginPath(); ctx.moveTo(14 - Math.cos(r) * 7, -1 - Math.sin(r) * 7); ctx.lineTo(14 + Math.cos(r) * 7, -1 + Math.sin(r) * 7); ctx.stroke(); }
+  } else if (icon === 'cloak') {
+    ctx.fillStyle = 'rgba(170, 120, 255, 0.85)';
+    ctx.beginPath(); ctx.moveTo(0, -16); ctx.quadraticCurveTo(14, -10, 14, 16); ctx.lineTo(-14, 16); ctx.quadraticCurveTo(-14, -10, 0, -16); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.7)'; ctx.beginPath(); ctx.arc(0, -6, 5, 0, 7); ctx.fill();
+  } else if (icon === 'flash') {
     ctx.fillStyle = '#ddd'; ctx.fillRect(-16, -6, 22, 12);
     ctx.fillStyle = '#ffe9a0'; ctx.beginPath(); ctx.moveTo(6, -10); ctx.lineTo(18, -14); ctx.lineTo(18, 14); ctx.lineTo(6, 10); ctx.fill();
   } else if (icon === 'radar') {
@@ -183,6 +231,110 @@ function drawIcon(ctx, icon, x, y) {
   ctx.restore();
 }
 
+// ------------------------------------------------------------------ shop
+// A panel that appears in the world in front of you before each round. Point
+// at an item (VR laser / desktop crosshair) and pull the trigger / click to buy
+// it; click something you own to get a refund. Desktop: number keys + Enter.
+const SHOP_W = 1024, SHOP_HEAD = 150, SHOP_ROW = 112, SHOP_READY = 130;
+export class Shop {
+  constructor(scene) {
+    Object.assign(this, canvasPlane(SHOP_W, SHOP_HEAD + 6 * SHOP_ROW + SHOP_READY + 20, 0.8, 0.8 * (SHOP_HEAD + 6 * SHOP_ROW + SHOP_READY + 20) / SHOP_W, 1006));
+    this.mesh.visible = false;
+    scene.add(this.mesh);
+    this.items = [];
+    this.hover = -1;
+    this.key = '';
+  }
+
+  get open() { return this.mesh.visible; }
+
+  // Place the panel 1.1 m in front of the player, facing them.
+  show(head, fwd) {
+    const f = new THREE.Vector3(fwd.x, 0, fwd.z);
+    if (f.lengthSq() < 1e-6) f.set(0, 0, -1);
+    f.normalize();
+    this.mesh.position.set(head.x + f.x * 1.1, head.y - 0.15, head.z + f.z * 1.1);
+    this.mesh.lookAt(head.x, head.y - 0.15, head.z);
+    this.mesh.visible = true;
+    this.key = '';
+  }
+
+  hide() { this.mesh.visible = false; this.hover = -1; }
+
+  // Which row the ray points at: an index into items, 'ready', or -1.
+  pick(raycaster) {
+    if (!this.mesh.visible) return -1;
+    const hit = raycaster.intersectObject(this.mesh, false)[0];
+    if (!hit || !hit.uv) return -1;
+    const y = (1 - hit.uv.y) * this.canvas.height;
+    if (y > SHOP_HEAD && y < SHOP_HEAD + this.items.length * SHOP_ROW) return Math.floor((y - SHOP_HEAD) / SHOP_ROW);
+    const ry = SHOP_HEAD + this.items.length * SHOP_ROW + 14;
+    if (y > ry && y < ry + SHOP_READY - 20) return 'ready';
+    return -1;
+  }
+
+  // st: {items: [{id, name, desc, cost, use}], coins, gear: Set, ready, left (ms), role, vr, readyCount, total}
+  draw(st) {
+    this.items = st.items;
+    const key = JSON.stringify([st.items.map((i) => i.id), st.coins, [...st.gear], st.ready, Math.ceil(st.left / 1000), this.hover, st.readyCount, st.vr, st.note]);
+    if (key === this.key) return;
+    this.key = key;
+    const { ctx, canvas } = this, W = SHOP_W;
+    const H = SHOP_HEAD + st.items.length * SHOP_ROW + SHOP_READY + 20;
+    ctx.clearRect(0, 0, W, canvas.height);
+    ctx.fillStyle = 'rgba(10, 14, 12, 0.92)';
+    ctx.beginPath(); ctx.roundRect(6, 6, W - 12, H - 12, 36); ctx.fill();
+    ctx.strokeStyle = st.role === 'monster' ? 'rgba(255, 90, 74, 0.7)' : 'rgba(125, 255, 138, 0.6)';
+    ctx.lineWidth = 4; ctx.stroke();
+    ctx.textAlign = 'left';
+    ctx.fillStyle = st.role === 'monster' ? '#ff6a5a' : '#7dff8a';
+    ctx.font = 'bold 56px system-ui, sans-serif';
+    ctx.fillText(st.role === 'monster' ? 'MONSTER SHOP' : 'HIDER SHOP', 40, 72);
+    ctx.fillStyle = st.note ? '#ffe14d' : '#ccd'; ctx.font = (st.note ? 'bold ' : '') + '28px system-ui, sans-serif';
+    ctx.fillText(st.note || `Gear lasts this round · closes in ${Math.ceil(st.left / 1000)}s`, 40, 118);
+    drawCoin(ctx, W - 60, 60, 26);
+    ctx.fillStyle = '#ffd860'; ctx.font = 'bold 54px system-ui, sans-serif'; ctx.textAlign = 'right';
+    ctx.fillText(String(st.coins), W - 100, 80);
+
+    st.items.forEach((it, i) => {
+      const y0 = SHOP_HEAD + i * SHOP_ROW, owned = st.gear.has(it.id), afford = st.coins >= it.cost;
+      if (this.hover === i || owned) {
+        ctx.fillStyle = owned ? 'rgba(125, 255, 138, 0.16)' : 'rgba(255, 255, 255, 0.1)';
+        ctx.beginPath(); ctx.roundRect(24, y0 + 6, W - 48, SHOP_ROW - 12, 18); ctx.fill();
+      }
+      ctx.save(); ctx.translate(86, y0 + SHOP_ROW / 2 + 4); ctx.scale(1.7, 1.7); drawIcon(ctx, it.id, 0, 0); ctx.restore();
+      ctx.textAlign = 'left';
+      ctx.fillStyle = owned || afford ? '#fff' : '#778';
+      ctx.font = 'bold 40px system-ui, sans-serif';
+      ctx.fillText((st.vr ? '' : `${i + 1}  `) + it.name, 140, y0 + 50);
+      ctx.fillStyle = owned || afford ? '#aab' : '#667';
+      ctx.font = '28px system-ui, sans-serif';
+      ctx.fillText(it.desc, 140, y0 + 88);
+      ctx.textAlign = 'right';
+      if (owned) {
+        ctx.fillStyle = '#7dff8a'; ctx.font = 'bold 36px system-ui, sans-serif';
+        ctx.fillText('OWNED', W - 50, y0 + 52);
+        ctx.fillStyle = '#889'; ctx.font = '24px system-ui, sans-serif';
+        ctx.fillText(this.hover === i ? 'click to refund' : '', W - 50, y0 + 88);
+      } else {
+        ctx.fillStyle = afford ? '#ffd860' : '#a05040';
+        ctx.font = 'bold 42px system-ui, sans-serif';
+        ctx.fillText(String(it.cost), W - 90, y0 + 70);
+        drawCoin(ctx, W - 64, y0 + 56, 16);
+      }
+    });
+
+    const ry = SHOP_HEAD + st.items.length * SHOP_ROW + 14;
+    ctx.fillStyle = st.ready ? 'rgba(125, 255, 138, 0.85)' : this.hover === 'ready' ? 'rgba(125, 255, 138, 0.45)' : 'rgba(125, 255, 138, 0.25)';
+    ctx.beginPath(); ctx.roundRect(W / 2 - 260, ry, 520, SHOP_READY - 20, 28); ctx.fill();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = st.ready ? '#0a1a0c' : '#fff';
+    ctx.font = 'bold 46px system-ui, sans-serif';
+    ctx.fillText(st.ready ? `READY  (${st.readyCount}/${st.total})` : (st.vr ? 'READY' : 'READY  (Enter)'), W / 2, ry + 70);
+    this.tex.needsUpdate = true;
+  }
+}
+
 // ------------------------------------------------------------------ scoreboard
 export class Scoreboard {
   constructor(camera) {
@@ -195,7 +347,7 @@ export class Scoreboard {
   hide() { this.mesh.visible = false; }
 
   // m: {rows: [[id, name, score, roundPts, role]], winner, msg, target, match: [id, name] | null}
-  show(m, myId) {
+  show(m, myId, coins = null) {
     const { ctx, canvas } = this, W = canvas.width;
     ctx.clearRect(0, 0, W, canvas.height);
     ctx.fillStyle = 'rgba(8, 12, 10, 0.86)';
@@ -217,7 +369,13 @@ export class Scoreboard {
       ctx.fillText(`${m.msg}   ·   First to ${m.target} wins`, W / 2, 126);
     }
     const rows = m.rows.slice(0, 12);
-    const top = 160, rowH = Math.min(48, (canvas.height - top - 24) / Math.max(1, rows.length));
+    const top = 160, rowH = Math.min(48, (canvas.height - top - 80) / Math.max(1, rows.length));
+    const mine = rows.find((r) => r[0] === myId);
+    if (mine && coins != null) {
+      drawCoin(ctx, W / 2 - 300, canvas.height - 48, 18);
+      ctx.textAlign = 'left'; ctx.fillStyle = '#ffd860'; ctx.font = 'bold 32px system-ui, sans-serif';
+      ctx.fillText(`+${mine[5] || 0} coins this round  ·  you have ${coins}`, W / 2 - 270, canvas.height - 36);
+    }
     rows.forEach(([id, name, score, pts, role], i) => {
       const y = top + i * rowH + rowH * 0.7;
       if (id === myId) {

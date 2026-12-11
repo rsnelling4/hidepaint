@@ -142,5 +142,12 @@ export class Sfx {
   grab() { this.tone(300, 0.1, { type: 'triangle', vol: 0.2, slide: 250 }); }
   drop() { this.tone(420, 0.12, { type: 'triangle', vol: 0.18, slide: -250 }); }
   step() { this.tone(110, 0.06, { type: 'triangle', vol: 0.05 }); }
+  coin() { this.tone(1568, 0.07, { type: 'square', vol: 0.06 }); this.tone(2093, 0.12, { type: 'square', vol: 0.06, delay: 0.07 }); }
+  buy() { [880, 1320].forEach((f, i) => this.tone(f, 0.1, { type: 'triangle', vol: 0.18, delay: i * 0.07 })); }
+  deny() { this.tone(180, 0.18, { type: 'square', vol: 0.1 }); }
+  zap() { this.tone(2400, 0.35, { type: 'sawtooth', vol: 0.12, slide: -1900 }); }
+  freeze() { this.tone(1900, 0.5, { vol: 0.15, slide: 900 }); this.tone(2600, 0.4, { type: 'triangle', vol: 0.08, delay: 0.1 }); }
+  cloak() { this.tone(600, 0.6, { vol: 0.12, slide: -450 }); }
+  bang(x, y, z) { this.thud(x, y, z, { vol: 1, freq: 90, ref: 6 }); this.tone(3000, 0.6, { type: 'sawtooth', vol: 0.05, slide: -2600 }); }
   win() { [523, 659, 784, 1047].forEach((f, i) => this.tone(f, 0.3, { vol: 0.2, delay: i * 0.12 })); }
 }

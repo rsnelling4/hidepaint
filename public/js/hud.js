@@ -47,7 +47,15 @@ export class Hud {
   }
 
   setBlind(on) {
-    this.blind.visible = on;
+    this.setVeil(on ? 0x000000 : null, 1);
+  }
+
+  // Tint over the whole view: black blindfold, white flash-blind, icy blue when frozen. color null = off.
+  setVeil(color, opacity) {
+    this.blind.visible = color != null && opacity > 0.01;
+    if (!this.blind.visible) return;
+    this.blind.material.color.setHex(color);
+    this.blind.material.opacity = opacity;
   }
 
   set(title, color, lines, flash) {
