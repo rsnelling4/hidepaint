@@ -3,7 +3,7 @@
 // shown after every round.
 import * as THREE from 'three';
 
-function canvasPlane(w, h, pw, ph, order) {
+export function canvasPlane(w, h, pw, ph, order) {
   const canvas = document.createElement('canvas');
   canvas.width = w; canvas.height = h;
   const tex = new THREE.CanvasTexture(canvas);
@@ -193,7 +193,7 @@ export class Inventory {
   }
 }
 
-function drawCoin(ctx, x, y, r) {
+export function drawCoin(ctx, x, y, r) {
   ctx.fillStyle = '#e8b020'; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
   ctx.fillStyle = '#ffd860'; ctx.beginPath(); ctx.arc(x, y, r * 0.72, 0, 7); ctx.fill();
   ctx.fillStyle = '#c08a10'; ctx.fillRect(x - r * 0.12, y - r * 0.45, r * 0.24, r * 0.9);
@@ -204,7 +204,7 @@ const boot = (ctx, color) => {
   ctx.beginPath(); ctx.moveTo(-10, -16); ctx.lineTo(2, -16); ctx.lineTo(2, 2); ctx.lineTo(16, 6); ctx.lineTo(16, 14); ctx.lineTo(-10, 14); ctx.closePath(); ctx.fill();
 };
 
-function drawIcon(ctx, icon, x, y) {
+export function drawIcon(ctx, icon, x, y) {
   ctx.save();
   ctx.translate(x, y);
   if (icon === 'speed') {
@@ -373,7 +373,7 @@ export class Scoreboard {
       ctx.fillText(`${m.match[1]} WINS THE MATCH!`, W / 2, 84);
       ctx.fillStyle = '#ccd';
       ctx.font = '30px system-ui, sans-serif';
-      ctx.fillText('Scores reset - a new match starts next round', W / 2, 128);
+      ctx.fillText('Back to the lobby to vote for the next map', W / 2, 128);
     } else {
       ctx.fillStyle = m.winner === 'monster' ? '#ff5a4a' : '#7dff8a';
       ctx.font = 'bold 58px system-ui, sans-serif';

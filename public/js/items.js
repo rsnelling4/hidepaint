@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { PROP_PARTS, COLORS, buildGroup, mat, blobMaterial, organic } from './props.js';
-import { makeFigure } from './avatar.js';
+import { makeFigure, DEFAULT_LOOK } from './avatar.js';
 import { withLighting } from './lighting.js';
 
 export const ITEM_INFO = {
@@ -18,7 +18,7 @@ export const ITEM_INFO = {
 
 const ringGeo = new THREE.RingGeometry(0.85, 1, 40).rotateX(-Math.PI / 2);
 const shadowGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
-const dollMat = withLighting(new THREE.MeshLambertMaterial({ color: 0xbdb6a6 }));
+const dollMat = withLighting(new THREE.MeshLambertMaterial({ color: 0xa07a52 }));
 const snapYaw = (y) => Math.round(y / (Math.PI / 2)) * (Math.PI / 2);
 
 // all four leaf clumps in one geometry (one draw call)
@@ -154,6 +154,10 @@ export class Items {
       if (it.type === 'decoy') {
         const m = it.placedBy ? ctx.getMaterial(it.placedBy) : null;
         for (const pm of model.userData.paintMeshes) pm.material = m || dollMat;
+        // a placed decoy also wears its owner's hat + accessory
+        const look = (it.placedBy && ctx.getLook && ctx.getLook(it.placedBy)) || DEFAULT_LOOK;
+        const key = look.hat + ',' + look.extra;
+        if (it.lookKey !== key) { it.lookKey = key; model.userData.setLook({ ...look, skin: 0 }); }
       }
 
       it.ring.visible = ctx.canGrab && !it.holder && Math.hypot(ctx.head.x - it.x, ctx.head.z - it.z) < 5;

@@ -16,6 +16,7 @@ const CFG = {
   MIN_PLAYERS: Number(process.env.MIN_PLAYERS) || 2,
   MAX_PLAYERS: 12,               // 1 monster + up to 11 hiders
   COUNTDOWN: FAST ? 2 : 10,      // seconds before a round starts
+  VOTE: Number(process.env.VOTE_SECS) || (FAST ? 4 : 30), // lobby: map vote before a match (ends early once everyone voted)
   HIDE: FAST ? 3 : 45,           // hiders hide, monster is blindfolded in its cage
   HUNT: Number(process.env.HUNT_SECS) || (FAST ? 12 : 300),         // monster hunts
   BONUS_EVERY: FAST ? 5 : 120,   // hiders still free after every 2 minutes of hunting...
@@ -55,26 +56,23 @@ const SHOP_BY_ID = new Map(SHOP_ITEMS.map((i) => [i.id, i]));
 // Coins survive a reconnect (same browser) while the server keeps running.
 const bank = new Map();
 const TICK_MS = 1000 / 15;
-const SPAWN = { monster: { x: 0, z: 27, yaw: 0 }, hider: { x: 0, z: 0 } };
 
-// Pick-up props: [type, x, z, yaw]. Wearable disguises sit next to the real
-// props they copy (crates by the crate yard, hay in the barn, barrels by the shed).
-const ITEM_SPAWNS = [
-  ['crate', 4.2, -20, 0], ['crate', -4.3, -22.5, 0], ['crate', 4.0, -24.2, 0],
-  ['hay', -18.5, -12.5, 0], ['hay', -13.5, -16, 0],
-  ['barrel', 12.8, 14.2, 0], ['barrel', 21.2, 15.8, 0],
-  ['bush', 6, 6.5, 0], ['bush', -6.5, -6.5, 0], ['bush', 7.5, -8, 0],
-  ['branch', 3.9, 1.6, 0.5], ['branch', -3.9, -1.6, 2], ['branch', -1.6, 3.9, 1], ['branch', 1.6, -3.9, 4],
-  ['decoy', 5, 0.6, 1.57], ['decoy', -5, -0.6, -1.57], ['decoy', 0.6, 5, 3.14],
-  ['bush', -7.4, 19.6, 0], ['crate', -4.0, -15.4, 0.3], ['barrel', 17.4, -32.4, 0], ['hay', 26, 11.0, 1.57],
-  ['bush', 32.8, 35.4, 0], ['crate', -36, -4, 0.4],
-];
-const WEARABLE = new Set(['crate', 'hay', 'barrel', 'bush']);
+// Maps (spawns, pick-up props, size) come from the file the client also uses:
+// public/js/maps/meta.mjs. Loaded at startup (see the bottom of this file).
+let MAPS = {}, LOBBY = 'hub', VOTABLE = [];
+const mapOf = (room) => MAPS[room.map] || MAPS[LOBBY];
+// Customisation: face colour (inside the paint image), hat and accessory (sent as numbers).
+const LOOK_MAX = { skin: 8, hat: 8, extra: 5 };
+const cleanLook = (l) => {
+  const n = (v, max) => (Number.isInteger(v) && v >= 0 && v < max ? v : 0);
+  return { skin: n(l && l.skin, LOOK_MAX.skin), hat: n(l && l.hat, LOOK_MAX.hat), extra: n(l && l.extra, LOOK_MAX.extra) };
+};
 
 // ---------------------------------------------------------------- static files
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json',
   '.webmanifest': 'application/manifest+json',
@@ -146,9 +144,8 @@ let nextId = 1;
 function getRoom(name) {
   let room = rooms.get(name);
   if (!room) {
-    room = { name, players: new Map(), phase: 'lobby', phaseEnd: 0, nextBonus: 0, radarAt: 0, radarUsed: false, matchOver: false, winner: null, lastGameSend: 0, items: [] };
-    room.items = ITEM_SPAWNS.map(([type, x, z, yaw], i) => ({ id: i + 1, type, sx: x, sz: z, syaw: yaw }));
-    resetItems(room, false);
+    room = { name, players: new Map(), phase: 'lobby', phaseEnd: 0, nextBonus: 0, radarAt: 0, radarUsed: false, matchOver: false, winner: null, lastGameSend: 0, items: [], map: LOBBY, votes: new Map(), itemSeq: 0 };
+    setMap(room, LOBBY, false);
     rooms.set(name, room);
   }
   return room;
@@ -167,6 +164,43 @@ function resetItems(room, send = true) {
   }
   if (send) broadcast(room, itemsMsg(room));
 }
+// Switch the room to another map: new pick-up props (fresh ids so clients rebuild them).
+function setMap(room, id, send = true) {
+  room.map = MAPS[id] ? id : LOBBY;
+  room.items = mapOf(room).items.map(([type, x, z, yaw]) => ({ id: ++room.itemSeq, type, sx: x, sz: z, syaw: yaw }));
+  resetItems(room, send);
+}
+// Most votes wins (ties: random among the leaders; nobody voted: random map).
+function pickMap(room) {
+  const counts = voteCounts(room);
+  let best = [], top = 0;
+  for (const id of VOTABLE) {
+    const c = counts[id] || 0;
+    if (c > top) { top = c; best = [id]; } else if (c === top) best.push(id);
+  }
+  return best[Math.floor(Math.random() * best.length)];
+}
+function voteCounts(room) {
+  const counts = {};
+  for (const [pid, id] of room.votes) if (room.players.has(pid)) counts[id] = (counts[id] || 0) + 1;
+  return counts;
+}
+// Back to the lobby hub to vote for the next map.
+function goLobby(room) {
+  room.votes.clear();
+  setMap(room, LOBBY, false);
+  for (const p of room.players.values()) {
+    p.role = 'lobby';
+    clearGear(p);
+  }
+  room.winner = null;
+  room.matchOver = false;
+  if (room.players.size >= CFG.MIN_PLAYERS) setPhase(room, 'countdown', CFG.VOTE);
+  else setPhase(room, 'lobby', 0);
+  broadcast(room, itemsMsg(room));
+  for (const p of room.players.values()) { wallet(p); spawnPlayer(p, 'hider'); }
+}
+
 // Drop whatever this player is carrying where they stand.
 function dropHeld(p, send = true) {
   const it = p.room.items.find((i) => i.holder === p.id);
@@ -176,6 +210,8 @@ function dropHeld(p, send = true) {
 }
 
 const inRound = (room) => room.phase === 'shop' || room.phase === 'hide' || room.phase === 'hunt';
+// You can shop in the pre-round shop, and also in the lobby / countdown before a round.
+const canShop = (room) => room.phase === 'shop' || room.phase === 'lobby' || room.phase === 'countdown';
 
 // ---------------------------------------------------------------- coins + gear
 // Outside a round (lobby, countdown, scoreboard) the basics are free to try out.
@@ -217,18 +253,21 @@ function broadcastGame(room) {
     winner: room.winner,
     min: CFG.MIN_PLAYERS,
     target: CFG.WIN_SCORE,
-    // [id, name, role, score, ready in the shop]
-    players: [...room.players.values()].map((p) => [p.id, p.name, p.role, p.score, p.ready ? 1 : 0]),
+    map: room.map,
+    votes: room.map === LOBBY ? voteCounts(room) : null,
+    // [id, name, role, score, ready in the shop, map voted for]
+    players: [...room.players.values()].map((p) => [p.id, p.name, p.role, p.score, p.ready ? 1 : 0, room.votes.get(p.id) || '']),
   });
 }
 
 function spawnPlayer(p, kind) {
+  const S = mapOf(p.room).spawns;
   if (kind === 'monster') {
-    send(p.ws, { t: 'spawn', ...SPAWN.monster });
+    send(p.ws, { t: 'spawn', ...S.monster });
   } else {
     const a = Math.random() * Math.PI * 2;
-    const r = 1.8 + Math.random() * 2; // the well is in the middle
-    send(p.ws, { t: 'spawn', x: SPAWN.hider.x + Math.cos(a) * r, z: SPAWN.hider.z + Math.sin(a) * r, yaw: Math.random() * Math.PI * 2 });
+    const r = S.hider.r0 + Math.random() * (S.hider.r1 - S.hider.r0); // ring around the middle (well, fountain...)
+    send(p.ws, { t: 'spawn', x: S.hider.x + Math.cos(a) * r, z: S.hider.z + Math.sin(a) * r, yaw: Math.random() * Math.PI * 2 });
   }
 }
 
@@ -254,7 +293,19 @@ function startRound(room) {
     p.roundPts = 0;
     p.roundCoins = 0;
     p.playedRound = room.round;
+    // Gear bought before the round is kept if your role can use it, refunded if not.
+    const refund = [...p.gear].map((id) => SHOP_BY_ID.get(id)).filter((it) => it && !it.roles.includes(p.role));
+    const keep = new Set([...p.gear].filter((id) => !refund.some((it) => it.id === id)));
+    const uses = {};
+    for (const id of keep) if (SHOP_BY_ID.get(id).use) uses[id] = 1;
     clearGear(p);
+    p.gear = keep;
+    p.uses = uses;
+    if (refund.length) {
+      p.coins += refund.reduce((a, it) => a + it.cost, 0);
+      bank.set(p.token, p.coins);
+      send(p.ws, { t: 'event', kind: 'refund', msg: `Refunded ${refund.map((it) => it.name).join(', ')} (${p.role === 'monster' ? 'hiders' : 'monster'} only)` });
+    }
     spawnPlayer(p, p.role);
   }
   setPhase(room, 'shop', CFG.SHOP);
@@ -317,11 +368,24 @@ function updateRoom(room) {
   const left = room.phaseEnd - now();
   switch (room.phase) {
     case 'lobby':
-      if (n >= CFG.MIN_PLAYERS) setPhase(room, 'countdown', CFG.COUNTDOWN);
+      if (n >= CFG.MIN_PLAYERS) setPhase(room, 'countdown', room.map === LOBBY ? CFG.VOTE : CFG.COUNTDOWN);
       break;
     case 'countdown':
-      if (n < CFG.MIN_PLAYERS) setPhase(room, 'lobby', 0);
-      else if (left <= 0) startRound(room);
+      if (n < CFG.MIN_PLAYERS) {
+        if (room.map !== LOBBY) goLobby(room);
+        else setPhase(room, 'lobby', 0);
+      } else if (room.map === LOBBY && left > 5000 && [...room.players.values()].every((p) => room.votes.has(p.id))) {
+        setPhase(room, 'countdown', 5); // everyone voted: go soon
+      } else if (left <= 0) {
+        if (room.map === LOBBY) {
+          const id = pickMap(room);
+          setMap(room, id);
+          for (const p of room.players.values()) p.score = 0; // a new match on the new map
+          broadcastGame(room); // clients build the new map before they're moved onto it
+          broadcast(room, { t: 'event', kind: 'map', msg: `Next map: ${MAPS[id].name}!` });
+        }
+        startRound(room);
+      }
       break;
     case 'shop': {
       if (checkEnd(room)) break;
@@ -362,20 +426,22 @@ function updateRoom(room) {
       }
       break;
     case 'end':
-      if (left <= 0) {
+      if (left <= 0 && (room.matchOver || n < CFG.MIN_PLAYERS)) {
+        // match over (or not enough players left): everyone back to the lobby to vote
+        if (room.matchOver) for (const p of room.players.values()) p.score = 0;
+        broadcast(room, { t: 'event', kind: 'match', msg: room.matchOver ? 'Back to the lobby - vote for the next map!' : 'Not enough players - back to the lobby' });
+        goLobby(room);
+      } else if (left <= 0) {
+        // next round on the same map
         for (const p of room.players.values()) {
           p.role = 'lobby';
-          if (room.matchOver) p.score = 0; // new match (coins are kept)
           clearGear(p); // gear only lasts one round
           wallet(p);
           spawnPlayer(p, 'hider');
         }
-        if (room.matchOver) broadcast(room, { t: 'event', kind: 'match', msg: 'New match! First to ' + CFG.WIN_SCORE + ' wins' });
-        room.matchOver = false;
         room.winner = null;
         resetItems(room);
-        if (n >= CFG.MIN_PLAYERS) setPhase(room, 'countdown', CFG.COUNTDOWN);
-        else setPhase(room, 'lobby', 0);
+        setPhase(room, 'countdown', CFG.COUNTDOWN);
       }
       break;
   }
@@ -420,6 +486,7 @@ function join(ws, m) {
     id: nextId++, ws, room,
     name: cleanName(m.name),
     role: inRound(room) ? 'spectator' : 'lobby',
+    look: cleanLook(m.look),
     pos: [0, 1.6, 0], yaw: 0, l: [0, 1, 0], r: [0, 1, 0],
     paint: validPaint(m.paint),
     lastTag: 0, score: 0, roundPts: 0, roundCoins: 0, playedRound: -1,
@@ -432,11 +499,14 @@ function join(ws, m) {
   };
   if (bank.has(p.token)) p.coins = bank.get(p.token);
   room.players.set(p.id, p);
-  send(ws, { t: 'welcome', id: p.id, room: room.name, cfg: CFG, shop: SHOP_ITEMS });
+  send(ws, { t: 'welcome', id: p.id, room: room.name, cfg: CFG, shop: SHOP_ITEMS, map: room.map });
   wallet(p);
   for (const o of room.players.values()) {
-    if (o !== p && o.paint) send(ws, { t: 'paint', id: o.id, d: o.paint });
+    if (o === p) continue;
+    if (o.paint) send(ws, { t: 'paint', id: o.id, d: o.paint });
+    send(ws, { t: 'look', id: o.id, look: o.look });
   }
+  broadcast(room, { t: 'look', id: p.id, look: p.look }, p.id);
   if (p.paint) broadcast(room, { t: 'paint', id: p.id, d: p.paint }, p.id);
   send(ws, itemsMsg(room));
   spawnPlayer(p, 'hider');
@@ -517,12 +587,25 @@ function handle(p, m) {
       send(target.ws, { t: 'rtc', from: p.id, data: m.data });
       break;
     }
-    // ---- pre-round shop
+    // ---- lobby: map vote + customisation
+    case 'vote': {
+      if (room.map !== LOBBY || (room.phase !== 'lobby' && room.phase !== 'countdown')) break;
+      if (!VOTABLE.includes(m.map) || room.votes.get(p.id) === m.map) break;
+      room.votes.set(p.id, m.map);
+      broadcastGame(room);
+      break;
+    }
+    case 'look': {
+      p.look = cleanLook(m.look);
+      broadcast(room, { t: 'look', id: p.id, look: p.look }, p.id);
+      break;
+    }
+    // ---- shop (pre-round, or in the lobby / countdown before a round)
     case 'buy': {
       const item = SHOP_BY_ID.get(m.item);
-      if (room.phase !== 'shop' || !item) break;
+      if (!canShop(room) || !item || (p.role !== 'hider' && p.role !== 'monster' && p.role !== 'lobby')) break;
       let deny = null;
-      if (!item.roles.includes(p.role)) deny = p.role === 'monster' ? 'Hiders only' : 'Monster only';
+      if (room.phase === 'shop' && !item.roles.includes(p.role)) deny = p.role === 'monster' ? 'Hiders only' : 'Monster only';
       else if (p.gear.has(item.id)) deny = 'You already have that';
       else if (p.coins < item.cost) deny = `Not enough coins (need ${item.cost - p.coins} more)`;
       if (deny) { wallet(p, { deny }); break; }
@@ -535,7 +618,7 @@ function handle(p, m) {
     }
     case 'sell': { // changed your mind: full refund while the shop is open
       const item = SHOP_BY_ID.get(m.item);
-      if (room.phase !== 'shop' || !item || !p.gear.has(item.id)) break;
+      if (!canShop(room) || !item || !p.gear.has(item.id)) break;
       p.coins += item.cost;
       bank.set(p.token, p.coins);
       p.gear.delete(item.id);
@@ -610,8 +693,9 @@ function handle(p, m) {
       let x = isNum(m.x) ? m.x : p.pos[0];
       let z = isNum(m.z) ? m.z : p.pos[2];
       if (Math.hypot(x - p.pos[0], z - p.pos[2]) > 3) { x = p.pos[0]; z = p.pos[2]; }
-      it.x = Math.max(-45.5, Math.min(45.5, x)); // map is 92 x 92 m
-      it.z = Math.max(-45.5, Math.min(45.5, z));
+      const lim = mapOf(room).half - 0.5;
+      it.x = Math.max(-lim, Math.min(lim, x));
+      it.z = Math.max(-lim, Math.min(lim, z));
       it.yaw = isNum(m.yaw) ? m.yaw : 0;
       it.holder = null;
       it.placedBy = it.type === 'decoy' ? p.id : null;
@@ -636,6 +720,7 @@ function leave(p) {
   dropHeld(p, false);
   for (const it of room.items) if (it.placedBy === p.id) it.placedBy = null;
   room.players.delete(p.id);
+  room.votes.delete(p.id);
   broadcast(room, itemsMsg(room));
   if (room.players.size === 0) {
     rooms.delete(room.name);
@@ -678,6 +763,9 @@ setInterval(() => {
   }
 }, 10000);
 
-server.listen(PORT, () => {
-  console.log(`Hide & Paint server running on http://localhost:${PORT}${FAST ? '  (FAST test timers)' : ''}`);
-});
+import('./public/js/maps/meta.mjs').then((meta) => {
+  ({ MAPS, LOBBY, VOTABLE } = meta);
+  server.listen(PORT, () => {
+    console.log(`Hide & Paint server running on http://localhost:${PORT}${FAST ? '  (FAST test timers)' : ''}`);
+  });
+}).catch((err) => { console.error('Could not load the map list:', err); process.exit(1); });

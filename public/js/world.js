@@ -9,10 +9,36 @@ import {
   COLORS, UNITS, PROP_GEO, mat, blobMaterial, organic, clean, mergeClean, applyDetail, swayTime, fbm3,
 } from './props.js';
 import { patchLighting, withLighting, registerZones } from './lighting.js';
+import { MAPS } from './maps/meta.mjs';
+import { buildHub } from './maps/hub.js';
+import { buildJungle } from './maps/jungle.js';
+import { buildSnow } from './maps/snow.js';
 
 export { COLORS };
-export const MAP_HALF = 46;
-export const SPAWNS = { monster: { x: 0, z: 27 }, hider: { x: 0, z: 0 } };
+const FARM_HALF = 46;
+// Size of the current map (the fence keeps you inside -MAP_HALF..MAP_HALF).
+export let MAP_HALF = FARM_HALF;
+const SPAWNS = MAPS.farm.spawns;
+
+// Build a map by id ('hub', 'farm', 'jungle', 'snow'). Everything it adds lives
+// in one group so the map can be swapped without reloading the page.
+const BUILDERS = { hub: buildHub, farm: buildFarm, jungle: buildJungle, snow: buildSnow };
+export function buildWorld(scene, id = 'hub') {
+  if (!BUILDERS[id]) id = 'hub';
+  const holder = new THREE.Group();
+  holder.name = 'map:' + id;
+  scene.add(holder);
+  const w = BUILDERS[id](scene, holder);
+  w.id = id;
+  w.half = w.half || FARM_HALF;
+  MAP_HALF = w.half;
+  registerZones(w.darkZones);
+  w.dispose = () => {
+    scene.remove(holder);
+    holder.traverse((o) => { if (o.geometry) o.geometry.dispose(); });
+  };
+  return w;
+}
 
 function mulberry32(seed) {
   return () => {
@@ -33,7 +59,7 @@ const circ = (x, z, r, top = null, climb = false, stand = 0) => ({ type: 'circle
 // Rolling terrain OUTSIDE the play area (inside the fence stays flat).
 export function terrainHeight(x, z) {
   const m = Math.max(Math.abs(x), Math.abs(z));
-  const k = Math.min(1, Math.max(0, (m - (MAP_HALF + 5)) / 24));
+  const k = Math.min(1, Math.max(0, (m - (FARM_HALF + 5)) / 24));
   if (k <= 0) return 0;
   const s = k * k * (3 - 2 * k);
   return s * (1.5 + fbm3(x * 0.035, 0.5, z * 0.035) * 9);
@@ -71,7 +97,8 @@ function tint(geo, hex) {
 const DAY = { top: 0x4d8fdb, horizon: 0xf3dcb4, sun: 0xfff0d6, sunI: 1.9, hemi: 1.45, hills: 0x7f9a86, lamp: 0x8a8270, sunY: 0.62 };
 const DUSK = { top: 0x232a5c, horizon: 0xe9825a, sun: 0xff8c50, sunI: 0.85, hemi: 0.75, hills: 0x4a4462, lamp: 0xffd27a, sunY: 0.12 };
 
-export function buildWorld(scene) {
+function buildFarm(scene, holder) {
+  const MAP_HALF = FARM_HALF;
   const rand = mulberry32(20261210); // same seed => same map for every player
   const between = (a, b) => a + rand() * (b - a);
   const pick = (arr) => arr[Math.floor(rand() * arr.length)];
@@ -81,7 +108,7 @@ export function buildWorld(scene) {
   const sampleables = [];
   const root = new THREE.Group();
   root.name = 'world';
-  scene.add(root);
+  holder.add(root);
 
   // ------------------------------------------------------------ static geometry batching
   const buckets = new Map();
@@ -143,13 +170,13 @@ export function buildWorld(scene) {
   }));
   sky.renderOrder = -10;
   sky.frustumCulled = false;
-  scene.add(sky);
+  holder.add(sky);
 
   scene.fog = new THREE.Fog(DAY.horizon, 35, 170);
   const hemi = new THREE.HemisphereLight(0xcfe3ff, 0x5a6b48, DAY.hemi);
-  scene.add(hemi);
+  holder.add(hemi);
   const sun = new THREE.DirectionalLight(DAY.sun, DAY.sunI);
-  scene.add(sun);
+  holder.add(sun);
 
   // ------------------------------------------------------------ ground (varied colour, hills beyond the fence)
   const groundGeo = new THREE.PlaneGeometry(400, 400, 80, 80);
@@ -1247,7 +1274,7 @@ export function buildWorld(scene) {
     }
   }
   const clouds = new THREE.Mesh(mergeGeometries(cloudGeos), new THREE.MeshLambertMaterial({ color: 0xffffff, emissive: 0x777777, fog: false }));
-  scene.add(clouds);
+  holder.add(clouds);
 
   // ------------------------------------------------------------ birds
   const birdGeo = new THREE.BufferGeometry();
@@ -1497,7 +1524,7 @@ export function buildWorld(scene) {
     }
   }
 
-  return { colliders, cageColliders, ceilings, sampleables, spawns: SPAWNS, darkZones, update };
+  return { half: FARM_HALF, colliders, cageColliders, ceilings, sampleables, spawns: SPAWNS, darkZones, update };
 }
 
 // Exact colour of whatever a ray hit (handles vertex colours and instanced colours).

@@ -1,7 +1,9 @@
 // Hide & Paint - client entry point.
 import * as THREE from 'three';
 import { buildWorld, resolveCollision, groundHeight, climbAt, mantleTarget, ceilingAt, footDist } from './world.js';
-import { Avatar } from './avatar.js';
+import { Avatar, cleanLook, DEFAULT_LOOK } from './avatar.js';
+import { LobbyMenu } from './lobby.js';
+import { MAPS, VOTABLE, LOBBY } from './maps/meta.mjs';
 import { Net } from './net.js';
 import { Hud } from './hud.js';
 import { PaintMode } from './paint.js';
@@ -41,7 +43,16 @@ window.addEventListener('resize', () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
 
-const world = buildWorld(scene);
+// The map: the lobby hub until the server says otherwise. ?map=farm previews a map (before joining).
+const qsMap = new URLSearchParams(location.search).get('map');
+let world = buildWorld(scene, MAPS[qsMap] ? qsMap : LOBBY);
+function loadMap(id) {
+  if (!MAPS[id] || world.id === id) return;
+  world.dispose();
+  world = buildWorld(scene, id);
+  body.vy = 0; body.climb = null; body.mantle = null;
+  if (id === LOBBY) autoMenu = true;
+}
 const hud = new Hud(camera);
 const sfx = new Sfx();
 const torches = new Flashlights(scene);
@@ -77,7 +88,78 @@ const paint = new PaintMode(scene, myAvatar, sfx, () => {
   }, 600);
 });
 
-const game = { phase: 'lobby', endsAt: 0, bonusAt: null, radarAt: 0, target: 1000, winner: null, min: 2, hiders: 0, total: 0, myScore: 0, ready: 0, max: 12 };
+// ------------------------------------------------------------ your monkey's look + the lobby menu
+let look = { ...DEFAULT_LOOK };
+let fur = '#7a5230';
+try {
+  look = cleanLook(JSON.parse(localStorage.getItem('hp.look') || '{}'));
+  fur = localStorage.getItem('hp.fur') || fur;
+} catch { /* ignore */ }
+const menu = new LobbyMenu(scene, myAvatar.material);
+function applyLook() {
+  myAvatar.setLook(look);
+  paint.setLook(look);
+  menu.setLook(look);
+}
+applyLook();
+function setLook(part) {
+  const before = look.skin;
+  look = cleanLook({ ...look, ...part });
+  try { localStorage.setItem('hp.look', JSON.stringify(look)); } catch { /* ignore */ }
+  applyLook();
+  if (look.skin !== before) paint.changed(); // the face colour travels inside the paint image
+  net.send({ t: 'look', look });
+  sfx.pick();
+}
+let autoMenu = true; // open the menu by itself when you arrive in the lobby
+const menuAllowed = () => joined && me.id && (game.phase === 'lobby' || game.phase === 'countdown') && !paint.active && !shop.open;
+function toggleMenu(tab) {
+  if (menu.open) { menu.hide(); sfx.click(); return; }
+  if (!menuAllowed()) { flashMsg('The menu opens in the lobby and between rounds'); return; }
+  updateHead();
+  menu.show(head, fwd, tab || (world.id === LOBBY ? 'map' : 'shop'), rig.position.y);
+  sfx.pick();
+}
+function menuClick(a) {
+  if (!a) return;
+  if (a.close) { menu.hide(); sfx.click(); return; }
+  if (a.tab) { menu.tab = a.tab; sfx.click(); return; }
+  if (a.vote) { vote(a.vote); return; }
+  if (a.item) {
+    if (!me.id) return;
+    net.send({ t: wallet.gear.has(a.item) ? 'sell' : 'buy', item: a.item });
+    return;
+  }
+  if (a.fur) {
+    fur = a.fur;
+    try { localStorage.setItem('hp.fur', fur); } catch { /* ignore */ }
+    paint.fillColor(fur);
+    sfx.pick();
+    return;
+  }
+  if ('skin' in a || 'hat' in a || 'extra' in a) setLook(a);
+}
+// Map vote (lobby only). Standing on a glowing pad votes too.
+let myVote = '';
+function vote(id) {
+  if (world.id !== LOBBY) { flashMsg('Map voting happens in the lobby between matches'); return; }
+  if (myVote === id) return;
+  net.send({ t: 'vote', map: id });
+  myVote = id;
+  sfx.pick(); haptic(0.3, 40);
+  flashMsg(`You voted for ${MAPS[id].name}`, 2500);
+  if (world.setVotes) world.setVotes(game.votes, myVote);
+}
+const pad = { id: null, since: 0 };
+function updatePads(now) {
+  if (!world.pads || !me.id || (game.phase !== 'lobby' && game.phase !== 'countdown')) { pad.id = null; return; }
+  const p = world.pads.find((q) => Math.hypot(head.x - q.x, head.z - q.z) < q.r);
+  if (!p) { pad.id = null; return; }
+  if (pad.id !== p.id) { pad.id = p.id; pad.since = now; }
+  else if (now - pad.since > 600 && myVote !== p.id) vote(p.id);
+}
+
+const game = { phase: 'lobby', endsAt: 0, bonusAt: null, radarAt: 0, target: 1000, winner: null, min: 2, hiders: 0, total: 0, myScore: 0, ready: 0, max: 12, map: LOBBY, votes: {} };
 // Stealth: after the monster's radar pings, every hider gets a few seconds faded out + uncatchable.
 let myStealthUntil = 0;
 const isStealthed = (r) => r.role === 'hider' && performance.now() < r.stealthUntil;
@@ -170,8 +252,10 @@ net.on('welcome', (m) => {
   if (m.shop) shopItems = m.shop;
   if (cfg.MAX_PLAYERS) game.max = cfg.MAX_PLAYERS;
   for (const id of [...remotes.keys()]) removeRemote(id);
+  if (m.map) loadMap(m.map);
   flashMsg(`Joined room "${m.room}"`);
 });
+net.on('look', (m) => getRemote(m.id).avatar.setLook(m.look));
 net.on('full', () => flashMsg('That room is full. Try another room name.', 8000));
 net.on('rtc', (m) => voice.signal(m.from, m.data));
 net.on('close', () => { me.id = null; voice.sync(null, []); flashMsg('Disconnected - reconnecting...', 5000); });
@@ -189,13 +273,16 @@ net.on('game', (m) => {
   game.hiders = 0;
   game.ready = 0;
   game.total = m.players.length;
+  if (m.map) { game.map = m.map; loadMap(m.map); }
+  game.votes = m.votes || {};
   const seen = new Set();
-  for (const [id, name, role, score, ready] of m.players) {
+  for (const [id, name, role, score, ready, voted] of m.players) {
     if (role === 'hider') game.hiders++;
     if (ready) game.ready++;
     if (id === me.id) {
       me.role = role;
       game.myScore = score;
+      myVote = voted || '';
       continue;
     }
     const r = getRemote(id);
@@ -204,6 +291,7 @@ net.on('game', (m) => {
     seen.add(id);
   }
   for (const id of [...remotes.keys()]) if (!seen.has(id)) removeRemote(id);
+  if (world.setVotes) world.setVotes(game.votes, myVote);
   voice.sync(me.id, m.players.map((p) => p[0]));
   if (me.role !== prevRole) {
     myAvatar.setRole(me.role);
@@ -214,6 +302,7 @@ net.on('game', (m) => {
     if (game.phase === 'hunt') sfx.roar();
     if (game.phase === 'end') sfx.win();
     if (game.phase !== 'end') scoreboard.hide();
+    if (game.phase !== 'lobby' && game.phase !== 'countdown') menu.hide();
     if (game.phase === 'shop' && (me.role === 'hider' || me.role === 'monster')) {
       if (paint.active) paint.close();
       updateHead();
@@ -313,7 +402,7 @@ net.on('radar', (m) => {
   flashMsg(m.spots.length ? 'Radar: red smears show roughly which way they went' : 'Radar: nothing out there...', 4000);
 });
 
-net.on('scores', (m) => { shop.hide(); scoreboard.show(m, me.id, wallet.coins); });
+net.on('scores', (m) => { shop.hide(); menu.hide(); scoreboard.show(m, me.id, wallet.coins); });
 
 net.on('event', (m) => {
   flashMsg(m.msg, 4000);
@@ -386,10 +475,18 @@ let pitch = 0;
 let joined = false;
 window.addEventListener('keydown', (e) => {
   keys.add(e.code);
+  if (e.code === 'Tab' && joined) e.preventDefault();
   if (e.code === 'Space' && !e.repeat) jumpTapped = true; // a quick tap still counts on a slow frame
   if (e.code === 'Space' && joined) e.preventDefault();
   if (!joined || e.repeat) return;
   if (e.code === 'KeyM') { toggleMute(); return; }
+  if (e.code === 'Tab') { e.preventDefault(); toggleMenu(); return; }
+  // Lobby menu shop tab: 1-7 buy (or refund)
+  if (menu.open) {
+    const n = /^Digit([1-9])$/.exec(e.code);
+    if (n && menu.tab === 'shop' && shopItems[Number(n[1]) - 1]) menuClick({ item: shopItems[Number(n[1]) - 1].id });
+    return;
+  }
   // Shop: 1-7 buy (or refund), Enter = ready
   if (shop.open) {
     const n = /^Digit([1-9])$/.exec(e.code);
@@ -465,7 +562,7 @@ function join() {
   me.name = ($('name').value.trim() || 'Player').slice(0, 16);
   try { localStorage.setItem('hp.name', me.name); } catch { /* ignore */ }
   const room = $('room').value.trim() || 'public';
-  net.connect(() => ({ t: 'hello', name: me.name, room, paint: myAvatar.getPaint(), token }));
+  net.connect(() => ({ t: 'hello', name: me.name, room, paint: myAvatar.getPaint(), token, look }));
 }
 
 $('play').addEventListener('click', () => {
@@ -625,6 +722,7 @@ function updateLocal(dt) {
   if (inp.paintEdge && joined) {
     if (paint.active) paint.close();
     else if (shop.open) flashMsg('Finish shopping first - you can paint once the round starts');
+    else if (menu.open) { menu.hide(); paint.open(head, headYaw); sfx.pick(); }
     else if (me.role === 'monster') flashMsg("Monsters can't paint - go find them!");
     else if (me.role === 'spectator') flashMsg('You can paint when the next round starts');
     else { paint.open(head, headYaw); sfx.pick(); }
@@ -640,7 +738,10 @@ function updateLocal(dt) {
     }
   }
   // Radar (monster, once per round, during the hunt)
-  if (inp.radarEdge && joined && !paint.active && !shop.open) useRadar();
+  if (inp.radarEdge && joined && !paint.active && !shop.open) {
+    if (menu.open || (menuAllowed() && presenting)) toggleMenu(); // VR: X opens the lobby menu
+    else useRadar();
+  }
   // VR: left stick click picks an item, right trigger uses it
   if (presenting && inp.cycleEdge && joined) cycleItem();
   if (inp.muteEdge && joined) toggleMute();
@@ -940,6 +1041,28 @@ function grabOrDrop(hand) {
 
 const lastTag = new Map();
 function updateInteraction(now) {
+  if (autoMenu && menuAllowed() && world.id === LOBBY && !menu.open) { autoMenu = false; toggleMenu('map'); }
+  if (menu.open) {
+    const src = aimRay();
+    const presenting = renderer.xr.isPresenting;
+    menu.hover = src ? menu.pick(raycaster) : null;
+    if (presenting && src && src !== camera) {
+      if (laser.parent !== src) src.add(laser);
+      const hit = raycaster.intersectObject(menu.mesh, false)[0];
+      laser.scale.z = hit ? hit.distance : 3;
+      laser.material.color.set(0xffe14d);
+      laser.visible = true;
+    } else laser.visible = false;
+    if (inp.triggerEdge && menu.hover) menuClick(menu.hover);
+    if (menu.open) {
+      menu.draw({
+        maps: VOTABLE.map((id) => ({ id, ...MAPS[id] })), votes: game.votes, myVote, inHub: world.id === LOBBY, currentMap: world.id,
+        left: game.endsAt - now, phase: game.phase, items: shopItems, coins: wallet.coins, gear: wallet.gear, look, fur,
+        vr: presenting, note: now < flash.until ? flash.text : '', players: game.total, min: game.min,
+      });
+    }
+    return;
+  }
   if (shop.open) {
     const src = aimRay();
     const presenting = renderer.xr.isPresenting;
@@ -1031,6 +1154,7 @@ function updateItems(now) {
       return r && r.has ? { head: r.head, yaw: r.yaw, l: r.l, r: r.r, feet: r.g } : null;
     },
     getMaterial: (id) => (id === me.id ? myAvatar.material : remotes.get(id) ? remotes.get(id).avatar.material : null),
+    getLook: (id) => (id === me.id ? look : remotes.get(id) ? remotes.get(id).avatar.look : null),
   });
   const vr = renderer.xr.isPresenting;
   if (held) propHint = held.info.wear ? `In ${held.info.name.toLowerCase()} - ${vr ? 'grip' : 'G'} to step out` : `${vr ? 'Grip' : 'G'} to drop ${held.info.name.toLowerCase()}`;
@@ -1059,14 +1183,20 @@ function updateHud(now) {
     switch (game.phase) {
       case 'lobby':
         lines.push(`${game.total} player${game.total === 1 ? '' : 's'} here · need ${game.min} to start · max ${game.max}`);
-        lines.push('Y / B: paint your camo');
-        lines.push('Glowing rings = props you can pick up');
+        lines.push(`Vote: stand on a map pad · Menu (vote, shop, look): ${renderer.xr.isPresenting ? 'X' : 'Tab'}`);
+        lines.push(renderer.xr.isPresenting ? 'Paint your camo: Y / B' : 'Paint your camo: P');
         lines.push(renderer.xr.isPresenting ? 'Jump: A. Climb: grip ladders, crates, trees + pull' : 'Jump: Space. Climb: hold Space at ladders, crates, trees');
         break;
       case 'countdown':
-        lines.push(`Round starts in ${secs(left)}`);
-        lines.push('Paint up! (Y or B)');
-        lines.push(`You have ${wallet.coins} coins for the shop`);
+        if (world.id === LOBBY) {
+          lines.push(`Voting ends in ${secs(left)}`);
+          lines.push(myVote ? `Your vote: ${MAPS[myVote].name}` : 'Stand on a map pad to vote!');
+          lines.push(`Menu (vote, shop, look): ${renderer.xr.isPresenting ? 'X' : 'Tab'}`);
+        } else {
+          lines.push(`Round starts in ${secs(left)}`);
+          lines.push(`Paint up! (${renderer.xr.isPresenting ? 'Y or B' : 'P'})`);
+          lines.push(`${wallet.coins} coins · shop now: ${renderer.xr.isPresenting ? 'X' : 'Tab'}`);
+        }
         break;
       case 'shop':
         if (me.role === 'spectator') { lines.push('Players are shopping...'); break; }
@@ -1114,7 +1244,7 @@ function updateHud(now) {
   else if (nearCrawl()) lines[3] = renderer.xr.isPresenting ? 'Low tunnel - crouch down to crawl through' : 'Low tunnel - hold C to crawl through';
   else if (me.id && inDarkZone(head.x, head.z) && !flashOn) lines[3] = `It's dark here - flashlight: ${renderer.xr.isPresenting ? 'left trigger' : 'F'}`;
   hud.set(title, color, lines, now < flash.until ? flash.text : '');
-  hud.mesh.visible = !scoreboard.mesh.visible && !shop.open; // the shop panel shows its own messages
+  hud.mesh.visible = !scoreboard.mesh.visible && !shop.open && !menu.open; // the panels show their own messages
   // Full-view tints: blindfold (monster while hiders hide), grenade flash, freeze-gun ice
   if (me.role === 'monster' && game.phase === 'hide') hud.setVeil(0x000000, 1);
   else if (now < myBlindUntil) hud.setVeil(0xffffff, Math.min(1, ((myBlindUntil - now) / blindMs) * 1.6)); // fades in the last part
@@ -1226,7 +1356,7 @@ function updateGear(now) {
   const held = items.heldBy(me.id);
   if (held) rows.push({ icon: 'prop', name: held.type === 'decoy' ? 'Decoy' : held.type === 'branch' ? 'Branch' : 'Disguise', state: held.info.wear ? 'worn' : 'held', hint: vr ? 'grip' : 'G' });
   const mic = !voice.track ? 'off' : voice.muted ? 'muted' : 'on';
-  inventory.set(rows, joined && !!me.id && !scoreboard.mesh.visible && !shop.open, wallet.coins, mic, vr ? '' : '(M)');
+  inventory.set(rows, joined && !!me.id && !scoreboard.mesh.visible && !shop.open && !menu.open, wallet.coins, mic, vr ? '' : '(M)');
 }
 let lastSend = 0;
 const r3 = (v) => [Math.round(v.x * 1000) / 1000, Math.round(v.y * 1000) / 1000, Math.round(v.z * 1000) / 1000];
@@ -1243,7 +1373,7 @@ const preview = {
   cam: qs.has('cam') ? qs.get('cam').split(',').map(Number) : null,
 };
 
-if (qs.has('debug')) window.__hp = { voice, roleItems, radar, st: () => ({ myFrozenUntil, myBlindUntil, myCloakUntil, flashOn, now: performance.now() }), shop, wallet, useItem, shopClick, fx, items, grabOrDrop, grabTarget, teleport, me, rig, camera, head, renderer, game, useRadar, scoreboard, world, body, keys, remotes, toggleFlash: (on) => { flashOn = on; } };
+if (qs.has('debug')) window.__hp = { menu, menuClick, toggleMenu, vote, loadMap, get world() { return world; }, get look() { return look; }, get myVote() { return myVote; }, voice, roleItems, radar, st: () => ({ myFrozenUntil, myBlindUntil, myCloakUntil, flashOn, now: performance.now() }), shop, wallet, useItem, shopClick, fx, items, grabOrDrop, grabTarget, teleport, me, rig, camera, head, renderer, game, useRadar, scoreboard, body, keys, remotes, toggleFlash: (on) => { flashOn = on; } };
 
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
@@ -1253,6 +1383,8 @@ renderer.setAnimationLoop(() => {
   updateLocal(dt);
   updateRemotes(dt);
   updateInteraction(now);
+  updatePads(now);
+  menu.update(now);
   updateItems(now);
   // The sun sets as the hunt goes on
   let duskTarget = 0;

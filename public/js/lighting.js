@@ -26,10 +26,16 @@ export function setFlash(i, on, pos, dir) {
 
 // zones: [{minX, minZ, maxX, maxZ, top, dark, building}]
 export function setDarkZones(zones) {
-  zones.slice(0, MAX_ZONES).forEach((z, i) => {
-    U.uDarkBox.value[i].set(z.minX, z.minZ, z.maxX, z.maxZ);
-    U.uDarkInfo.value[i].set(z.top, z.dark, z.building ? 1 : 0, 0);
-  });
+  for (let i = 0; i < MAX_ZONES; i++) {
+    const z = zones[i];
+    if (z) {
+      U.uDarkBox.value[i].set(z.minX, z.minZ, z.maxX, z.maxZ);
+      U.uDarkInfo.value[i].set(z.top, z.dark, z.building ? 1 : 0, 0);
+    } else { // unused slot (another map had more dark areas)
+      U.uDarkBox.value[i].set(1e4, 1e4, 1e4, 1e4);
+      U.uDarkInfo.value[i].set(0, 0, 0, 0);
+    }
+  }
 }
 
 // JS version of the zone test (for gameplay hints).

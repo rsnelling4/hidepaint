@@ -1,7 +1,8 @@
 # Hide & Paint (working title)
 
 A multiplayer VR hide-and-seek game for Meta Quest 3/3S that runs in the Quest browser (WebXR).
-One player is the **monster**. Everyone else **hides**, and can **paint their body** to blend into the world.
+Everyone plays as a **monkey**. One player is the **monster** (a horned demon-gorilla). Everyone else **hides**, and can **paint their fur** to blend into the world.
+Matches start in a **lobby** where players **vote for the map** (Sunset Farm, Jungle Ruins or Frosty Village), shop and dress up their monkey.
 Before each round there's a **shop**: spend **coins** on gear like a flashlight, speed boots, a radar, a freeze gun or an invisibility cloak.
 Score points by surviving or catching: **the first player to 1000 points wins the match**.
 
@@ -9,7 +10,10 @@ Score points by surviving or catching: **the first player to 1000 points wins th
 Up to **12 players per room: 1 monster and up to 11 hiders**. The default `public` room overflows
 automatically into `public-2`, `public-3`, and so on. Named rooms (for playing with friends) are capped at 12.
 
-1. **Lobby / countdown**: when 2+ players are in a room, a 10 s countdown starts. Paint your camo.
+1. **Lobby (map vote)**: everyone starts in the Monkey Lobby. Vote by standing on a map's glowing pad, or in the lobby menu
+   (Tab / X button). Once 2+ players are here a 30 s vote starts. It ends after 5 s once everyone has voted. The most votes wins; a tie is decided at random.
+   Then the whole room moves to that map for the match. When someone wins the match (or too few players are left), everyone goes back to the lobby to vote again.
+   Between rounds on the same map there's a 10 s countdown. Paint your camo.
 2. **Shop (20 s)**: one player becomes the monster (it **rotates every round**: whoever has gone longest without being the
    monster is next). Everyone spends coins on gear for this round, then presses **Ready**. The shop closes early once everyone is ready.
 3. **Hide (45 s)**: the monster is locked blindfolded in the cage at the north end while the hiders hide.
@@ -41,6 +45,8 @@ All the numbers are at the top of server.js (CFG and SHOP_ITEMS) if you want to 
 
 ### The shop (gear lasts one round)
 Point at an item and pull the trigger (VR), or click it / press its number (desktop). Click something you own to get your coins back.
+You can also shop early from the lobby menu's SHOP tab (in the lobby, or during the countdown between rounds). Gear bought early is kept
+for the next round if your role can use it. If it's for the other role (for example a radar when you end up a hider), you get your coins back.
 | Item | Who | Cost | What it does |
 |---|---|---|---|
 | Flashlight | everyone | 15 | Lights up dark places (left trigger / F). Other players can see your beam. |
@@ -104,7 +110,24 @@ Glowing rings on the ground mark props hiders can pick up (grip / G). They reset
 
 Monsters can't use props. A caught hider drops whatever they had.
 
-## The world
+## Your monkey (lobby menu: LOOK tab)
+- **Fur colour**: repaints your whole monkey in one colour (then paint camo patterns on top in the paint booth).
+- **Face colour**: 8 choices, including green and grey that blend in better.
+- **Hat**: cap, party hat, crown, flower, top hat, propeller beanie, cowboy hat. **Accessory**: sunglasses, bow tie, scarf, headphones.
+- Other players see your look, and so do the decoys you set down. The monster doesn't wear hats.
+Each body part (body, head, ears, arms, legs, tail) has its own area of the paint texture, so painting your head doesn't paint your belly.
+
+## The maps
+| Map | Size | Highlights | Dark places |
+|---|---|---|---|
+| **Sunset Farm** | 92 x 92 m | barn, cornfield, hedge maze, watchtower, orchard, sunflowers, the Echo Cave | barn, shed, Dark Hollow, cave |
+| **Jungle Ruins** | 64 x 64 m | stepped temple pyramid (stairs or climb), golden idol, treehouses + rope bridge, river, explorer camp, broken ruins | temple hall, cave behind the waterfall, bamboo thicket |
+| **Frosty Village** | 60 x 60 m | market stalls, lodge with bunk beds, cabins, igloo, frozen pond + fishing hut, sledding hill, lookout tower, snowmen, falling snow | lodge, cabin, igloo, pine woods |
+| *Monkey Lobby* | 30 x 30 m | vote pads with live vote signs, a climbable tree, props to try out | - |
+
+The farm is described below. Map rules (spawns, pick-up props, size) are in `public/js/maps/meta.mjs`, which the server and the browser both read.
+
+## The world (Sunset Farm)
 A farm that slowly turns from golden afternoon to dusk over the 5-minute hunt: lamps light up, fireflies come out and the birdsong turns into crickets.
 Hiding spots include the cornfield (walk in, it's taller than you), bushes, reeds around the pond, the barn's hay, the crate yard, the shed, the playground blocks and the pumpkin patch.
 Sound is 3D: you hear other players' footsteps from the direction they're coming from, and the monster growls.
@@ -113,7 +136,7 @@ Everything is generated in code (no downloaded models or image files):
 - **Surfaces** get procedurally drawn detail textures (planks, staves, shingles, cobbles, straw, bark, leaves, grass) mapped in world space, plus soft contact shading where objects meet the ground.
 - **Shapes** use noise-displaced "organic" geometry for bushes, tree canopies, rocks, clouds and hills; lathe-turned barrels and trunks; rounded crates and hay bales.
 - **Life**: trees and plants sway in the wind, the pond ripples, a flag waves, the windmill turns, chickens wander and peck by the barn, butterflies circle the flowers and birds fly overhead.
-- **Avatars** animate from movement: feet step, the body bobs, squashes and leans, breathes and blinks. The monster has curved horns, back spikes and a snapping jaw.
+- **Avatars** are monkeys that animate from movement: legs step, the body bobs and leans, the tail swishes, the arms stretch to where your real hands are, they breathe and blink. The monster is a demon-gorilla with curved horns, red eyes, back spikes and a snapping jaw.
 
 ## Controls
 | | Quest controllers | Desktop (for testing) |
@@ -131,6 +154,8 @@ Everything is generated in code (no downloaded models or image files):
 | Spin mannequin | Right stick | Q / E |
 | Catch (monster) | Touch a hider with your hand | Click a hider within 2 m |
 | Flashlight on/off | Left trigger | F (outside the paint booth) |
+| Lobby menu (map vote, shop, look) | X | Tab |
+| Vote for a map | Stand on its glowing pad in the lobby | same |
 | Shop: buy / refund an item | Point + trigger | Click it, or press 1-7 |
 | Shop: ready | Point at READY + trigger | Enter |
 | Radar (if bought) | X | R |
@@ -168,10 +193,16 @@ Friends can play privately by typing the same room code, or with `?room=yourcode
 server.js            game server: rooms, rounds, roles, timers, reveals, catch checks (authoritative)
 public/index.html    menu page + Three.js import map
 public/js/main.js    game loop, input, networking glue, HUD text
-public/js/world.js   the farm map, sky/time of day, animated scenery, collision
+public/js/world.js   map loader, the farm map, sky/time of day, animated scenery, collision
+public/js/maps/meta.mjs  map list: names, sizes, spawns, pick-up props (shared with the server)
+public/js/maps/kit.js    building blocks for the newer maps (batching, buildings, cage, sky)
+public/js/maps/hub.js    the Monkey Lobby (vote pads)
+public/js/maps/jungle.js Jungle Ruins
+public/js/maps/snow.js   Frosty Village
+public/js/lobby.js   lobby menu: map vote, shop, monkey customisation
 public/js/props.js   shared colours, surface-detail shader + textures, organic-shape helper, prop models
 public/js/items.js   pick-up props: disguises, leafy branch, decoy
-public/js/avatar.js  paintable, animated bean avatar (+ monster horns/jaw/spikes)
+public/js/avatar.js  paintable, animated monkey avatar, hats + accessories (+ monster horns/jaw/spikes)
 public/js/paint.js   paint booth (mannequin, palette, colour picker)
 public/js/hud.js     head-locked HUD + monster blindfold
 public/js/lighting.js  flashlights + dark areas (shader patch on every material)

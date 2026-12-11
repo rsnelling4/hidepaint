@@ -2,7 +2,7 @@
 // with a palette panel. Point at the mannequin and hold trigger to paint; point
 // at anything in the world and press trigger to pick up its exact colour.
 import * as THREE from 'three';
-import { bodyGeo, PAINT_SIZE } from './avatar.js';
+import { makeFigure, PAINT_SIZE, PAINTABLE } from './avatar.js';
 import { COLORS, sampleColor } from './world.js';
 
 const PALETTE = ['grass', 'bushA', 'bushB', 'bark', 'dirt', 'crate', 'barn', 'hay',
@@ -64,18 +64,13 @@ export class PaintMode {
     ped.position.y = 0.03;
     this.group.add(ped);
 
-    // The mannequin shares the avatar's material, so painting it paints you.
+    // The mannequin (a monkey like you) shares the avatar's material, so painting it paints you.
     this.doll = new THREE.Group();
     this.group.add(this.doll);
-    this.mannequin = new THREE.Mesh(bodyGeo, avatar.material);
-    this.mannequin.position.y = 0.06 + 0.78;
-    this.doll.add(this.mannequin);
-    const eyeMat = new THREE.MeshBasicMaterial({ color: 0x111111 });
-    for (const s of [-1, 1]) {
-      const e = new THREE.Mesh(new THREE.SphereGeometry(0.035, 8, 6), eyeMat);
-      e.position.set(s * 0.09, 1.48, -0.27);
-      this.doll.add(e);
-    }
+    this.figure = makeFigure(avatar.material);
+    this.figure.position.y = 0.06;
+    this.doll.add(this.figure);
+    this.targets = this.figure.userData.paintMeshes;
 
     // Palette panel, to the player's left of the mannequin, facing the player.
     this.panel = new THREE.Group();
@@ -132,6 +127,8 @@ export class PaintMode {
     this.btnDone.userData.draw('DONE  (Y / B)', '#5a2b2b');
   }
 
+  setLook(look) { this.figure.userData.setLook(look); }
+
   open(head, yaw) {
     const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
     this.group.position.set(head.x + fx * 1.3, 0, head.z + fz * 1.3);
@@ -168,15 +165,25 @@ export class PaintMode {
 
   fill() {
     const ctx = this.avatar.ctx;
-    ctx.fillStyle = this.color;
-    ctx.fillRect(0, 0, S, S);
-    if (this.speckle) {
-      for (let i = 0; i < 900; i++) {
-        ctx.fillStyle = jitter(this.color, 26);
-        ctx.fillRect(Math.random() * S, Math.random() * S, 2, 2);
+    for (const [rx, ry, rw, rh] of PAINTABLE) {
+      ctx.fillStyle = this.color;
+      ctx.fillRect(rx, ry, rw, rh);
+      if (this.speckle) {
+        for (let i = 0; i < (rw * rh) / 18; i++) {
+          ctx.fillStyle = jitter(this.color, 26);
+          ctx.fillRect(rx + Math.random() * (rw - 2), ry + Math.random() * (rh - 2), 2, 2);
+        }
       }
     }
     this.changed();
+  }
+
+  // Fill every furry part with one colour (the lobby's fur colour buttons).
+  fillColor(hex) {
+    const sp = this.speckle, c = this.color;
+    this.speckle = false; this.color = hex;
+    this.fill();
+    this.speckle = sp; this.color = c;
   }
 
   changed() {
@@ -188,10 +195,17 @@ export class PaintMode {
     const ctx = this.avatar.ctx;
     const r = BRUSHES[this.brushIdx].r;
     const x = uv.x * S, y = (1 - uv.y) * S;
-    // The texture wraps around the body, so also paint across the seam.
+    // Each body part has its own corner of the texture: paint only inside it,
+    // and wrap around its left/right edges (the seam at the back).
+    const rect = PAINTABLE.find(([rx, ry, rw, rh]) => x >= rx && x < rx + rw && y >= ry && y < ry + rh);
+    if (!rect) { this.last = null; return; } // the face colour is set in the lobby
+    const [rx, ry, rw, rh] = rect;
+    ctx.save();
+    ctx.beginPath(); ctx.rect(rx, ry, rw, rh); ctx.clip();
     const xs = [x];
-    if (x < r) xs.push(x + S);
-    if (x > S - r) xs.push(x - S);
+    if (x - rx < r) xs.push(x + rw);
+    if (rx + rw - x < r) xs.push(x - rw);
+    const sameRect = this.last && this.last.rect === rect && Math.abs(this.last.x - x) < rw / 2;
     for (const px of xs) {
       if (this.speckle) {
         for (let i = 0; i < r * 2; i++) {
@@ -199,7 +213,7 @@ export class PaintMode {
           ctx.fillStyle = jitter(this.color, 26);
           ctx.fillRect(px + Math.cos(a) * d - 1, y + Math.sin(a) * d - 1, 2, 2);
         }
-      } else if (this.last && Math.abs(this.last.x - x) < S / 2) {
+      } else if (sameRect) {
         ctx.strokeStyle = this.color;
         ctx.lineWidth = r * 2;
         ctx.lineCap = 'round';
@@ -214,7 +228,8 @@ export class PaintMode {
         ctx.fill();
       }
     }
-    this.last = { x, y };
+    ctx.restore();
+    this.last = { x, y, rect };
     this.changed();
   }
 
@@ -229,14 +244,14 @@ export class PaintMode {
   // Called each frame while active. Returns the laser length.
   interact(raycaster, held, pressed, sampleables) {
     if (this.hovered) { this.hovered.scale.setScalar(1); this.hovered = null; }
-    const hits = raycaster.intersectObjects([this.mannequin, ...this.buttons], false);
+    const hits = raycaster.intersectObjects([...this.targets, ...this.buttons], false);
     let dist = 4;
     let point = null;
     if (hits.length) {
       const h = hits[0];
       dist = h.distance;
       point = h.point;
-      if (h.object === this.mannequin) {
+      if (this.targets.includes(h.object)) {
         if (held && h.uv) this.dab(h.uv);
         else this.last = null;
       } else {

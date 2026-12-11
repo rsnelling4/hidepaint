@@ -17,6 +17,12 @@ export const COLORS = {
   twine: 0x9a7a3a, glass: 0x2a3440, pine: 0x2c5a2a, hollow: 0x1f3d24, moss: 0x55663a,
   hedge: 0x2d5e27, tarp: 0x3f5f86, tarpGreen: 0x5a6a3a, sunPetal: 0xf2b51c, sunSeed: 0x4a2e14, rust: 0x8a4a2a,
   caveRock: 0x6a655c, pallet: 0xb08d5a, tallGrass: 0x6f8f3a,
+  // jungle
+  templeStone: 0x9a9172, templeDark: 0x6f6a55, jungleLeaf: 0x2c7a33, fern: 0x3f9a3c, palm: 0x4f9a35, vine: 0x356f2c,
+  mud: 0x6e5638, bamboo: 0x9cae4a, gold: 0xd9a92a, flower: 0xe0457a, river: 0x2f8a8f, banana: 0xf2d33a,
+  // snow
+  snow: 0xf2f6fa, snowShade: 0xd2dde8, ice: 0xa8d8ee, cabin: 0x7a4a2e, cabinDark: 0x5a341f, redRoof: 0x8a2f2a,
+  carrot: 0xf07a20, snowPine: 0x2a5a3a,
 };
 
 // ------------------------------------------------------------------ noise
@@ -238,6 +244,9 @@ const KIND = {
   [COLORS.hay]: 'hay', [COLORS.burlap]: 'hay', [COLORS.twine]: 'hay',
   [COLORS.bushA]: 'leaf', [COLORS.bushB]: 'leaf', [COLORS.bushC]: 'leaf', [COLORS.leaf]: 'leaf',
   [COLORS.lily]: 'leaf', [COLORS.pine]: 'leaf', [COLORS.hollow]: 'leaf', [COLORS.moss]: 'leaf', [COLORS.hedge]: 'leaf', [COLORS.tallGrass]: 'leaf', [COLORS.tarpGreen]: 'leaf', [COLORS.bark]: 'bark',
+  [COLORS.templeStone]: 'stone', [COLORS.templeDark]: 'stone', [COLORS.jungleLeaf]: 'leaf', [COLORS.fern]: 'leaf',
+  [COLORS.palm]: 'leaf', [COLORS.vine]: 'leaf', [COLORS.bamboo]: 'stave', [COLORS.mud]: 'dirt', [COLORS.snowPine]: 'leaf',
+  [COLORS.cabin]: 'plank', [COLORS.cabinDark]: 'plank', [COLORS.redRoof]: 'shingle',
   [COLORS.caveRock]: 'stone', [COLORS.pallet]: 'plank', [COLORS.rust]: 'stave', [COLORS.dirt]: 'dirt',
 };
 
