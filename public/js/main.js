@@ -1,0 +1,962 @@
+// Hide & Paint - client entry point.
+import * as THREE from 'three';
+import { buildWorld, resolveCollision, groundHeight, climbAt, mantleTarget, ceilingAt, footDist } from './world.js';
+import { Avatar } from './avatar.js';
+import { Net } from './net.js';
+import { Hud } from './hud.js';
+import { PaintMode } from './paint.js';
+import { Sfx } from './audio.js';
+import { Flashlights } from './flashlight.js';
+import { Radar, Inventory, Scoreboard } from './ui.js';
+import { inDarkZone } from './lighting.js';
+import { Items, ITEM_INFO } from './items.js';
+
+const $ = (id) => document.getElementById(id);
+const UP = new THREE.Vector3(0, 1, 0);
+const HEAD_RADIUS = 0.3;
+
+// ------------------------------------------------------------ renderer & scene
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+renderer.xr.setFoveation(1);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.05, 300);
+camera.position.set(0, 1.6, 0);
+const rig = new THREE.Group(); // moving the rig moves the player
+rig.add(camera);
+rig.position.set(0, 0, 7);
+scene.add(rig);
+
+window.addEventListener('resize', () => {
+  if (renderer.xr.isPresenting) return;
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+const world = buildWorld(scene);
+const hud = new Hud(camera);
+const sfx = new Sfx();
+const torches = new Flashlights(scene);
+const radar = new Radar(camera, scene, sfx);
+const inventory = new Inventory(camera);
+const scoreboard = new Scoreboard(camera);
+let flashOn = false;
+const flashPos = new THREE.Vector3(), flashDir = new THREE.Vector3(0, 0, -1);
+const net = new Net();
+const items = new Items(scene);
+let cfg = { HUNT: 300 };
+let dusk = 0;
+
+// ------------------------------------------------------------ local player
+const me = { id: null, role: 'lobby', name: '' };
+const myAvatar = new Avatar(true);
+scene.add(myAvatar.root);
+try {
+  const saved = localStorage.getItem('hp.paint');
+  if (saved) myAvatar.loadPaint(saved);
+} catch { /* storage unavailable */ }
+
+let paintTimer = 0;
+const paint = new PaintMode(scene, myAvatar, sfx, () => {
+  clearTimeout(paintTimer);
+  paintTimer = setTimeout(() => {
+    const d = myAvatar.getPaint();
+    try { localStorage.setItem('hp.paint', d); } catch { /* ignore */ }
+    net.send({ t: 'paint', d });
+  }, 600);
+});
+
+const game = { phase: 'lobby', endsAt: 0, bonusAt: null, radar: 1, radarAt: 0, target: 1000, winner: null, min: 2, hiders: 0, total: 0, myScore: 0 };
+// Stealth: after the monster's radar pings, every hider gets a few seconds faded out + uncatchable.
+let myStealthUntil = 0;
+const isStealthed = (r) => r.role === 'hider' && performance.now() < r.stealthUntil;
+let flash = { text: '', until: 0 };
+const flashMsg = (text, ms = 3500) => { flash = { text, until: performance.now() + ms }; };
+
+// Per-frame head/hand state
+const head = new THREE.Vector3();
+const fwd = new THREE.Vector3();
+let headYaw = 0;
+const lPos = new THREE.Vector3();
+const rPos = new THREE.Vector3();
+
+function updateHead() {
+  camera.getWorldPosition(head);
+  camera.getWorldDirection(fwd);
+  headYaw = Math.atan2(-fwd.x, -fwd.z);
+}
+
+// ------------------------------------------------------------ remote players
+const remotes = new Map();
+function getRemote(id) {
+  let r = remotes.get(id);
+  if (!r) {
+    r = {
+      id, name: '', role: 'lobby', has: false, avatar: new Avatar(false),
+      head: new THREE.Vector3(), tHead: new THREE.Vector3(), yaw: 0, tYaw: 0,
+      l: new THREE.Vector3(), tL: new THREE.Vector3(), r: new THREE.Vector3(), tR: new THREE.Vector3(),
+      flash: false, fd: new THREE.Vector3(0, 0, -1), g: 0, tG: 0, stealthUntil: 0,
+    };
+    r.avatar.root.visible = false;
+    scene.add(r.avatar.root);
+    remotes.set(id, r);
+  }
+  return r;
+}
+function removeRemote(id) {
+  const r = remotes.get(id);
+  if (!r) return;
+  scene.remove(r.avatar.root);
+  r.avatar.dispose();
+  torches.forget(id);
+  remotes.delete(id);
+}
+const lerpAngle = (a, b, t) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * t;
+
+// ------------------------------------------------------------ networking
+net.on('welcome', (m) => {
+  me.id = m.id;
+  if (m.cfg) cfg = m.cfg;
+  for (const id of [...remotes.keys()]) removeRemote(id);
+  flashMsg(`Joined room "${m.room}"`);
+});
+net.on('full', () => flashMsg('That room is full. Try another room name.', 8000));
+net.on('close', () => { me.id = null; flashMsg('Disconnected - reconnecting...', 5000); });
+
+net.on('game', (m) => {
+  const now = performance.now();
+  const prevPhase = game.phase, prevRole = me.role;
+  game.phase = m.phase;
+  game.endsAt = now + m.left;
+  game.bonusAt = m.bonus == null ? null : now + m.bonus;
+  game.radar = m.radar;
+  game.radarAt = m.radarIn == null ? 0 : now + m.radarIn;
+  game.target = m.target || 1000;
+  game.winner = m.winner;
+  game.min = m.min;
+  game.hiders = 0;
+  game.total = m.players.length;
+  const seen = new Set();
+  for (const [id, name, role, score] of m.players) {
+    if (role === 'hider') game.hiders++;
+    if (id === me.id) {
+      me.role = role;
+      game.myScore = score;
+      continue;
+    }
+    const r = getRemote(id);
+    r.name = name;
+    if (r.role !== role) { r.role = role; r.avatar.setRole(role); }
+    seen.add(id);
+  }
+  for (const id of [...remotes.keys()]) if (!seen.has(id)) removeRemote(id);
+  if (me.role !== prevRole) {
+    myAvatar.setRole(me.role);
+    if ((me.role === 'monster' || me.role === 'spectator') && paint.active) paint.close();
+  }
+  if (prevPhase !== game.phase) {
+    if (game.phase === 'countdown' || game.phase === 'hide') sfx.beep();
+    if (game.phase === 'hunt') sfx.roar();
+    if (game.phase === 'end') sfx.win();
+    if (game.phase !== 'end') scoreboard.hide();
+  }
+});
+
+net.on('snap', (m) => {
+  for (const s of m.ps) {
+    if (s[0] === me.id) continue;
+    const r = getRemote(s[0]);
+    r.tHead.set(s[1], s[2], s[3]);
+    r.tYaw = s[4];
+    r.tL.set(s[5], s[6], s[7]);
+    r.tR.set(s[8], s[9], s[10]);
+    r.flash = s[11] === 1;
+    if (r.flash) r.fd.set(s[12], s[13], s[14]);
+    r.tG = s[15] || 0;
+    if (!r.has) {
+      r.has = true;
+      r.g = r.tG;
+      r.head.copy(r.tHead); r.yaw = r.tYaw; r.l.copy(r.tL); r.r.copy(r.tR);
+    }
+  }
+});
+
+net.on('paint', (m) => getRemote(m.id).avatar.loadPaint(m.d));
+net.on('items', (m) => {
+  const before = items.heldBy(me.id);
+  items.sync(m.items);
+  const after = items.heldBy(me.id);
+  if (!before && after) { sfx.grab(); haptic(0.5, 60); flashMsg(after.info.wear ? `Wearing: ${after.info.name}. Crouch to hide!` : `Holding: ${after.info.name}`, 2500); }
+  else if (before && !after) sfx.drop();
+});
+net.on('leave', (m) => removeRemote(m.id));
+
+// Monster's radar sweep result: positions only ever come to the monster.
+function startStealth(ms) {
+  const until = performance.now() + (ms || 0);
+  for (const r of remotes.values()) if (r.role === 'hider') r.stealthUntil = until;
+  if (me.role === 'hider') myStealthUntil = until;
+}
+net.on('radar', (m) => {
+  radar.start(m.spots, m.dur, head);
+  startStealth(m.stealth);
+  haptic(0.6, 200);
+  flashMsg(m.spots.length ? 'Radar: red smears show roughly which way they went' : 'Radar: nothing out there...', 4000);
+});
+
+net.on('scores', (m) => scoreboard.show(m, me.id));
+
+net.on('event', (m) => {
+  flashMsg(m.msg, 4000);
+  if (m.kind === 'caught') {
+    if (m.id === me.id) {
+      sfx.caught(); haptic(1, 500);
+      flashMsg("You've been caught! You're a ghost until the next round.", 6000);
+    } else sfx.swipe();
+  }
+  if (m.kind === 'decoy') sfx.drop();
+  if (m.kind === 'radar') { sfx.distantPing(); haptic(0.6, 250); startStealth(m.stealth); }
+  if (m.kind === 'bonus' && m.ids && m.ids.includes(me.id)) { sfx.bonus(); flashMsg(`+100! Still hidden (${game.myScore + 100} pts)`, 4000); }
+});
+
+net.on('spawn', (m) => teleport(m.x, m.z, m.yaw));
+
+// ------------------------------------------------------------ movement helpers
+function snapTurn(angle) {
+  camera.getWorldPosition(head);
+  rig.position.sub(head).applyAxisAngle(UP, angle).add(head);
+  rig.rotation.y += angle;
+  rig.updateMatrixWorld(true);
+}
+
+function teleport(x, z, yaw) {
+  rig.position.y = 0;
+  body.vy = 0; body.climb = null; body.mantle = null;
+  if (yaw != null) {
+    if (renderer.xr.isPresenting) { updateHead(); snapTurn(yaw - headYaw); }
+    else rig.rotation.y = yaw;
+  }
+  rig.updateMatrixWorld(true);
+  camera.getWorldPosition(head);
+  rig.position.x += x - head.x;
+  rig.position.z += z - head.z;
+  rig.updateMatrixWorld(true);
+}
+
+function haptic(intensity, ms) {
+  const session = renderer.xr.getSession();
+  if (!session) return;
+  for (const src of session.inputSources) {
+    const act = src.gamepad && src.gamepad.hapticActuators && src.gamepad.hapticActuators[0];
+    if (act && act.pulse) act.pulse(intensity, ms).catch(() => {});
+  }
+}
+
+// ------------------------------------------------------------ XR controllers
+const hands = { left: null, right: null };
+for (let i = 0; i < 2; i++) {
+  const ray = renderer.xr.getController(i);
+  const grip = renderer.xr.getControllerGrip(i);
+  rig.add(ray, grip);
+  ray.addEventListener('connected', (e) => { if (e.data.handedness) hands[e.data.handedness] = { ray, grip }; });
+  ray.addEventListener('disconnected', () => {
+    for (const k of ['left', 'right']) if (hands[k] && hands[k].ray === ray) hands[k] = null;
+  });
+}
+const laser = new THREE.Line(
+  new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]),
+  new THREE.LineBasicMaterial({ color: 0xffffff }),
+);
+laser.visible = false;
+
+// ------------------------------------------------------------ desktop controls
+const keys = new Set();
+let jumpTapped = false;
+let mouseHeld = false;
+let pitch = 0;
+let joined = false;
+window.addEventListener('keydown', (e) => {
+  keys.add(e.code);
+  if (e.code === 'Space' && !e.repeat) jumpTapped = true; // a quick tap still counts on a slow frame
+  if (e.code === 'Space' && joined) e.preventDefault();
+});
+window.addEventListener('keyup', (e) => keys.delete(e.code));
+window.addEventListener('blur', () => { keys.clear(); mouseHeld = false; });
+renderer.domElement.addEventListener('mousedown', (e) => {
+  if (e.button !== 0) return;
+  if (joined && !renderer.xr.isPresenting && document.pointerLockElement !== renderer.domElement) {
+    renderer.domElement.requestPointerLock();
+    return;
+  }
+  mouseHeld = true;
+});
+window.addEventListener('mouseup', (e) => { if (e.button === 0) mouseHeld = false; });
+document.addEventListener('mousemove', (e) => {
+  if (document.pointerLockElement !== renderer.domElement) return;
+  rig.rotation.y -= e.movementX * 0.0025;
+  pitch = THREE.MathUtils.clamp(pitch - e.movementY * 0.0025, -1.4, 1.4);
+  camera.rotation.x = pitch;
+});
+document.addEventListener('pointerlockchange', () => {
+  const locked = document.pointerLockElement === renderer.domElement;
+  $('crosshair').style.display = locked ? 'block' : 'none';
+  $('paused').style.display = !locked && joined && !renderer.xr.isPresenting ? 'block' : 'none';
+});
+
+// ------------------------------------------------------------ joining
+try { $('name').value = localStorage.getItem('hp.name') || ''; } catch { /* ignore */ }
+// Installable app (Meta Horizon Store PWA / "install" in the Quest browser)
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+
+const urlRoom = new URLSearchParams(location.search).get('room');
+if (urlRoom) $('room').value = urlRoom;
+
+function join() {
+  sfx.init();
+  if (joined) return;
+  joined = true;
+  me.name = ($('name').value.trim() || 'Player').slice(0, 16);
+  try { localStorage.setItem('hp.name', me.name); } catch { /* ignore */ }
+  const room = $('room').value.trim() || 'public';
+  net.connect(() => ({ t: 'hello', name: me.name, room, paint: myAvatar.getPaint() }));
+}
+
+$('play').addEventListener('click', () => {
+  join();
+  $('overlay').classList.add('hidden');
+  renderer.domElement.requestPointerLock();
+});
+
+const vrBtn = $('vr');
+if (navigator.xr) {
+  navigator.xr.isSessionSupported('immersive-vr').then((ok) => {
+    vrBtn.disabled = !ok;
+    vrBtn.textContent = ok ? 'Enter VR' : 'VR not available here';
+  }).catch(() => { vrBtn.textContent = 'VR not available here'; });
+} else {
+  vrBtn.textContent = window.isSecureContext ? 'VR not available here' : 'VR needs HTTPS';
+}
+vrBtn.addEventListener('click', async () => {
+  join();
+  try {
+    const session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'bounded-floor'] });
+    await renderer.xr.setSession(session);
+    camera.rotation.set(0, 0, 0);
+    pitch = 0;
+    $('overlay').classList.add('hidden');
+    session.addEventListener('end', () => {
+      camera.position.set(0, 1.6, 0);
+      camera.rotation.set(0, 0, 0);
+      $('overlay').classList.remove('hidden');
+    });
+  } catch (err) {
+    console.error(err);
+    flashMsg('Could not start VR: ' + err.message);
+  }
+});
+
+// ------------------------------------------------------------ input
+const inp = { mx: 0, my: 0, turn: 0, snap: 0, trigger: false, triggerEdge: false, paintEdge: false, fillEdge: false, gripL: false, gripR: false, gripLHeld: false, gripRHeld: false, flashEdge: false, radarEdge: false, jump: false, jumpEdge: false };
+const prev = {};
+const edge = (name, val) => { const e = val && !prev[name]; prev[name] = val; return e; };
+
+function readInput() {
+  let mx = 0, my = 0, turn = 0, trig = false, paintBtn = false, fillBtn = false, gripL = false, gripR = false, flashBtn = false, radarBtn = false, jumpBtn = false;
+  const session = renderer.xr.getSession();
+  if (session) {
+    for (const src of session.inputSources) {
+      const gp = src.gamepad;
+      if (!gp) continue;
+      const ax = gp.axes.length >= 4 ? [gp.axes[2], gp.axes[3]] : [gp.axes[0] || 0, gp.axes[1] || 0];
+      const btn = (i) => !!(gp.buttons[i] && gp.buttons[i].pressed);
+      if (src.handedness === 'left') {
+        mx = ax[0]; my = ax[1];
+        gripL = btn(1);
+        flashBtn = btn(0);             // left trigger = flashlight
+        paintBtn = paintBtn || btn(5); // Y
+        fillBtn = fillBtn || btn(4);   // X
+        radarBtn = btn(4);             // X = radar (monster)
+      } else if (src.handedness === 'right') {
+        turn = ax[0];
+        trig = btn(0);
+        gripR = btn(1);
+        paintBtn = paintBtn || btn(5); // B
+        fillBtn = fillBtn || btn(4);   // A
+        jumpBtn = btn(4) || btn(3);    // A or right stick click = jump
+      }
+    }
+  } else if (joined) {
+    if (keys.has('KeyW') || keys.has('ArrowUp')) my -= 1;
+    if (keys.has('KeyS') || keys.has('ArrowDown')) my += 1;
+    if (keys.has('KeyA') || keys.has('ArrowLeft')) mx -= 1;
+    if (keys.has('KeyD') || keys.has('ArrowRight')) mx += 1;
+    turn = (keys.has('KeyE') ? 1 : 0) - (keys.has('KeyQ') ? 1 : 0);
+    trig = mouseHeld;
+    paintBtn = keys.has('KeyP');
+    fillBtn = keys.has('KeyF');
+    flashBtn = keys.has('KeyF'); // F = fill in the paint booth, flashlight otherwise
+    radarBtn = keys.has('KeyR');
+    gripR = keys.has('KeyG') || keys.has('KeyB');
+    jumpBtn = keys.has('Space') || jumpTapped; // tap = jump, hold against a ladder/crate/tree = climb
+    jumpTapped = false;
+  }
+  if (paint.active) jumpBtn = false; // A = fill in the paint booth
+  if (Math.hypot(mx, my) < 0.15) { mx = 0; my = 0; }
+  inp.mx = mx; inp.my = my; inp.turn = turn;
+  inp.trigger = trig;
+  inp.triggerEdge = edge('trig', trig);
+  inp.paintEdge = edge('paint', paintBtn);
+  inp.fillEdge = edge('fill', fillBtn);
+  inp.flashEdge = edge('flash', flashBtn);
+  inp.radarEdge = edge('radar', radarBtn);
+  inp.gripL = edge('gripL', gripL);
+  inp.gripR = edge('gripR', gripR);
+  inp.gripLHeld = gripL;
+  inp.gripRHeld = gripR;
+  inp.jump = jumpBtn;
+  inp.jumpEdge = edge('jump', jumpBtn);
+  inp.snap = edge('snap', Math.abs(turn) > 0.7) ? Math.sign(turn) : 0;
+}
+
+// ------------------------------------------------------------ per-frame update
+const moveFwd = new THREE.Vector3();
+const moveRight = new THREE.Vector3();
+const raycaster = new THREE.Raycaster();
+raycaster.far = 40;
+const screenCentre = new THREE.Vector2(0, 0);
+
+// Sprint: a short burst of speed. VR = swing your arms while moving with the stick,
+// desktop = hold Shift. Lasts SPRINT.time seconds, then has to recharge.
+const SPRINT = { time: 2.5, recharge: 6, minStart: 0.3, swing: 1.4 };
+// Hiders walk faster than the monster; the monster's sprint is the only way to close the gap.
+const SPEED = { hider: 3.5, monster: 3.0 };
+const SPRINT_MULT = { hider: 1.3, monster: 1.8 }; // sprinting: hider 4.6 m/s, monster 5.4 m/s
+const sprint = { stamina: 1, on: false, mult: 1, swing: 0, prev: { left: new THREE.Vector3(), right: new THREE.Vector3() }, seen: { left: false, right: false } };
+const _rel = new THREE.Vector3();
+function armSwingSpeed(dt) {
+  // hand speed relative to the head, in the rig's frame (so stick movement and turning don't count)
+  let sum = 0, n = 0;
+  for (const k of ['left', 'right']) {
+    const h = hands[k];
+    if (!h) { sprint.seen[k] = false; continue; }
+    _rel.copy(h.grip.position).sub(camera.position);
+    if (sprint.seen[k] && dt > 0) { sum += _rel.distanceTo(sprint.prev[k]) / dt; n++; }
+    sprint.prev[k].copy(_rel);
+    sprint.seen[k] = true;
+  }
+  return n ? sum / n : 0;
+}
+function updateSprint(dt, presenting, moving) {
+  if (presenting) sprint.swing += (armSwingSpeed(dt) - sprint.swing) * Math.min(1, dt * 8);
+  else sprint.swing = 0;
+  const want = moving && (presenting ? sprint.swing > SPRINT.swing : keys.has('ShiftLeft') || keys.has('ShiftRight'));
+  if (sprint.on) {
+    if (!want || sprint.stamina <= 0) {
+      if (sprint.stamina <= 0) haptic(0.3, 80);
+      sprint.on = false;
+    }
+  } else if (want && sprint.stamina >= SPRINT.minStart) sprint.on = true;
+  sprint.stamina = THREE.MathUtils.clamp(sprint.stamina + (sprint.on ? -dt / SPRINT.time : dt / SPRINT.recharge), 0, 1);
+  const mult = me.role === 'monster' ? SPRINT_MULT.monster : SPRINT_MULT.hider;
+  sprint.mult += ((sprint.on ? mult : 1) - sprint.mult) * Math.min(1, dt * 6);
+  hud.setStamina(sprint.stamina, sprint.on, !sprint.on && sprint.stamina < SPRINT.minStart);
+}
+
+function updateLocal(dt) {
+  const presenting = renderer.xr.isPresenting;
+  updateHead();
+
+  if (inp.paintEdge && joined) {
+    if (paint.active) paint.close();
+    else if (me.role === 'monster') flashMsg("Monsters can't paint - go find them!");
+    else if (me.role === 'spectator') flashMsg('You can paint when the next round starts');
+    else { paint.open(head, headYaw); sfx.pick(); }
+  }
+  if (paint.active && inp.fillEdge) paint.fill();
+  // Flashlight (everyone). In the paint booth F is "fill" on desktop.
+  if (inp.flashEdge && joined && !(paint.active && !presenting)) {
+    flashOn = !flashOn;
+    sfx.click();
+    haptic(0.2, 30);
+  }
+  // Radar (monster, once per round, during the hunt)
+  if (inp.radarEdge && joined && !paint.active) useRadar();
+  if (paint.active && (inp.gripR || inp.gripL)) paint.cycleBrush();
+  else {
+    if (inp.gripR) gripPress('r', presenting);
+    if (inp.gripL) gripPress('l', presenting);
+  }
+
+  if (paint.active && Math.abs(inp.turn) > 0.2) paint.rotate(inp.turn * dt * 3);
+  else if (inp.snap && presenting) snapTurn(-inp.snap * Math.PI / 6);
+
+  const frozen = me.role === 'monster' && game.phase === 'hide';
+  const moving = !frozen && !!(inp.mx || inp.my);
+  updateSprint(dt, presenting, moving);
+  if (moving) {
+    const speed = (me.role === 'monster' ? SPEED.monster : SPEED.hider) * sprint.mult * (body.climb ? 0.5 : 1);
+    moveFwd.set(fwd.x, 0, fwd.z).normalize();
+    moveRight.set(-moveFwd.z, 0, moveFwd.x);
+    rig.position.addScaledVector(moveFwd, -inp.my * speed * dt);
+    rig.position.addScaledVector(moveRight, inp.mx * speed * dt);
+  }
+  if (!presenting) camera.position.y = keys.has('KeyC') || keys.has('ControlLeft') ? 0.95 : 1.6;
+  updateBody(dt, presenting, frozen);
+
+  // Hands
+  let l = null, r = null;
+  if (presenting) {
+    if (hands.left) l = hands.left.grip.getWorldPosition(lPos);
+    if (hands.right) r = hands.right.grip.getWorldPosition(rPos);
+  } else {
+    l = camera.localToWorld(lPos.set(-0.32, -0.4, -0.5));
+    r = camera.localToWorld(rPos.set(0.32, -0.4, -0.5));
+  }
+  if (!l) lPos.copy(head).y -= 0.5;
+  if (!r) rPos.copy(head).y -= 0.5;
+  myAvatar.setPose(head, headYaw, l, r, rig.position.y);
+  myAvatar.setFade(performance.now() < myStealthUntil ? 0.35 : 1);
+
+  // Flashlight: left hand in VR (points where the controller points), by your
+  // right shoulder on desktop (points where you look).
+  const torchHand = presenting ? (hands.left || hands.right) : null;
+  if (torchHand) {
+    torchHand.grip.getWorldPosition(flashPos);
+    torchHand.ray.updateMatrixWorld(true);
+    flashDir.set(0, 0, -1).transformDirection(torchHand.ray.matrixWorld);
+  } else {
+    camera.localToWorld(flashPos.set(0.2, -0.22, -0.3));
+    flashDir.copy(fwd);
+  }
+  inventory.attach(presenting && hands.left ? hands.left.grip : null);
+}
+
+// ------------------------------------------------------------ body: jump, gravity, climbing
+// The rig's y is your feet. Colliders with a "top" can be stood on; "climb" ones
+// can be climbed: in VR grab them (grip) and pull yourself up; on desktop hold
+// Space against them and you climb, then step off onto the top.
+const JUMP_V = 5.8, GRAVITY = 14, CLIMB_SPEED = 2.4, MANTLE_SPEED = 3.5;
+const body = { vy: 0, grounded: true, climb: null, hand: null, anchor: new THREE.Vector3(), mantle: null, prevY: 0, velY: 0 };
+const _hp = new THREE.Vector3();
+const handGrip = (hand) => { const h = hand === 'l' ? hands.left : hands.right; return h ? h.grip : null; };
+
+function gripPress(hand, presenting) {
+  if (presenting && !items.heldBy(me.id) && !grabTarget()) {
+    const g = handGrip(hand);
+    if (g) {
+      g.getWorldPosition(_hp);
+      const c = climbAt(_hp.x, _hp.y, _hp.z, world.colliders);
+      if (c) {
+        body.climb = c; body.hand = hand; body.anchor.copy(_hp); body.vy = 0;
+        haptic(0.35, 40);
+        return;
+      }
+    }
+  }
+  grabOrDrop(hand);
+}
+
+function updateBody(dt, presenting, frozen) {
+  let feet = rig.position.y;
+  // --- VR: hanging on with one hand moves you so that hand stays put
+  if (presenting && body.hand) {
+    const held = body.hand === 'l' ? inp.gripLHeld : inp.gripRHeld;
+    const g = handGrip(body.hand);
+    if (!held || !g) {
+      body.hand = null; body.climb = null;
+      body.vy = THREE.MathUtils.clamp(body.velY, 0, 4); // a little fling when you let go
+    } else {
+      g.getWorldPosition(_hp);
+      rig.position.add(body.anchor.clone().sub(_hp));
+      feet = rig.position.y = Math.max(0, rig.position.y);
+    }
+  } else if (!presenting && !body.mantle) {
+    // --- desktop: hold Space against something climbable
+    rig.updateMatrixWorld(true);
+    camera.getWorldPosition(head);
+    let touch = null;
+    if (inp.jump) {
+      for (const c of world.colliders) {
+        if (c.climb && feet < c.top && footDist(c, head.x, head.z) < HEAD_RADIUS + 0.15) { touch = c; break; }
+      }
+    }
+    if (touch) {
+      body.climb = touch;
+      body.vy = 0;
+      feet += CLIMB_SPEED * dt;
+      if (feet >= touch.top) { // over the top: step onto it
+        feet = touch.top;
+        body.mantle = { ...mantleTarget(touch, head.x, head.z), y: touch.top };
+        body.climb = null;
+      }
+    } else body.climb = null;
+  }
+  // --- jump
+  if (inp.jumpEdge && body.grounded && !body.climb && !body.mantle) { body.vy = JUMP_V; body.grounded = false; sfx.step(); }
+
+  rig.position.y = feet;
+  rig.updateMatrixWorld(true);
+  camera.getWorldPosition(head);
+  const p = { x: head.x, z: head.z };
+  if (body.mantle) {
+    // walk forward onto the top, ignoring what we just climbed
+    const m = body.mantle, dx = m.x - p.x, dz = m.z - p.z, d = Math.hypot(dx, dz);
+    const step = Math.min(d, MANTLE_SPEED * dt);
+    if (d > 1e-4) { p.x += (dx / d) * step; p.z += (dz / d) * step; }
+    feet = m.y;
+    body.vy = 0;
+    if (d - step < 0.02) body.mantle = null;
+  } else {
+    if (!body.climb) { feet += body.vy * dt - 0.5 * GRAVITY * dt * dt; body.vy -= GRAVITY * dt; } // exact for any frame rate
+    // collisions (applied to the head, so real-world walking is blocked too)
+    resolveCollision(p, HEAD_RADIUS, world.colliders, feet, head.y - rig.position.y); // crouch to fit through crawl tunnels
+    if (frozen) resolveCollision(p, HEAD_RADIUS, world.cageColliders, feet);
+  }
+  const ground = groundHeight(p.x, p.z, feet, world.colliders);
+  if (feet <= ground) {
+    if (!body.grounded && body.vy < -7) { sfx.step(); haptic(0.4, 60); }
+    feet = ground; body.vy = Math.max(0, body.vy); body.grounded = true;
+    if (body.vy === 0 && !presenting) body.climb = null;
+  } else body.grounded = !!body.climb;
+  // bump your head on ceilings indoors
+  const headH = head.y - rig.position.y;
+  const ceil = ceilingAt(p.x, p.z, world.ceilings);
+  if (feet + headH > ceil) { feet = Math.max(ground, ceil - headH); body.vy = Math.min(body.vy, 0); }
+
+  body.velY = dt > 0 ? (feet - body.prevY) / dt : 0;
+  body.prevY = feet;
+  rig.position.x += p.x - head.x;
+  rig.position.z += p.z - head.z;
+  rig.position.y = feet;
+  rig.updateMatrixWorld(true);
+  updateHead();
+}
+
+function nearCrawl() {
+  for (const c of world.colliders) if (c.crawl && footDist(c, head.x, head.z) < 0.6) return true;
+  return false;
+}
+
+function useRadar() {
+  if (me.role !== 'monster') return;
+  if (game.phase !== 'hunt') { flashMsg('The radar works once the hunt starts'); return; }
+  if (!game.radar || radar.active) { flashMsg('Radar already used this round'); return; }
+  if (performance.now() < game.radarAt) { flashMsg(`Radar is still charging (${secs(game.radarAt - performance.now())}s)`); return; }
+  game.radar = 0;
+  net.send({ t: 'radar' });
+}
+
+function updateRemotes(dt) {
+  const k = 1 - Math.exp(-dt * 12);
+  const now = performance.now();
+  for (const r of remotes.values()) {
+    const st = isStealthed(r);
+    // the monster can't see stealthed hiders at all; everyone else sees a shimmer
+    r.avatar.root.visible = r.has && r.role !== 'spectator' && !(st && me.role === 'monster');
+    r.avatar.setFade(st ? 0.25 + 0.1 * Math.sin(now * 0.02) : 1);
+    if (!r.has) continue;
+    r.g += (r.tG - r.g) * k;
+    r.head.lerp(r.tHead, k);
+    r.l.lerp(r.tL, k);
+    r.r.lerp(r.tR, k);
+    r.yaw = lerpAngle(r.yaw, r.tYaw, k);
+    r.avatar.setPose(r.head, r.yaw, r.l, r.r, r.g);
+  }
+}
+
+function aimRay() {
+  if (renderer.xr.isPresenting) {
+    const h = hands.right || hands.left;
+    if (!h) return null;
+    h.ray.updateMatrixWorld(true);
+    raycaster.ray.origin.setFromMatrixPosition(h.ray.matrixWorld);
+    raycaster.ray.direction.set(0, 0, -1).transformDirection(h.ray.matrixWorld);
+    return h.ray;
+  }
+  raycaster.setFromCamera(screenCentre, camera);
+  return camera;
+}
+
+// ------------------------------------------------------------ props: grab / drop
+const canUseProps = () => me.role === 'hider' || me.role === 'lobby';
+const snapYaw = (y) => Math.round(y / (Math.PI / 2)) * (Math.PI / 2);
+function grabTarget() {
+  if (!me.id || !canUseProps() || items.heldBy(me.id)) return null;
+  if (renderer.xr.isPresenting) return items.findGrabbable([lPos, rPos, head], false);
+  return items.findGrabbable([head], true);
+}
+function grabOrDrop(hand) {
+  if (!joined || !me.id) return;
+  const held = items.heldBy(me.id);
+  if (held) {
+    let x, z;
+    if (held.info.wear) { x = head.x; z = head.z; }
+    else if (renderer.xr.isPresenting) { const hp = held.hand === 'l' ? lPos : rPos; x = hp.x; z = hp.z; }
+    else { x = head.x + fwd.x * 0.9; z = head.z + fwd.z * 0.9; }
+    const yaw = held.info.snap ? snapYaw(headYaw) : headYaw;
+    net.send({ t: 'drop', x, z, yaw });
+    return;
+  }
+  if (!canUseProps()) { flashMsg(me.role === 'monster' ? 'Monsters cannot use props!' : 'Wait for the next round'); return; }
+  const it = grabTarget();
+  if (it) net.send({ t: 'grab', id: it.id, hand });
+}
+
+const lastTag = new Map();
+function updateInteraction(now) {
+  if (paint.active) {
+    const src = aimRay();
+    if (src) {
+      const dist = paint.interact(raycaster, inp.trigger, inp.triggerEdge, world.sampleables);
+      if (renderer.xr.isPresenting && src !== camera) {
+        if (laser.parent !== src) src.add(laser);
+        laser.scale.z = dist;
+        laser.material.color.set(paint.color);
+        laser.visible = paint.active;
+      }
+    }
+    return;
+  }
+  laser.visible = false;
+
+  if (me.role !== 'monster' || game.phase !== 'hunt') return;
+  const presenting = renderer.xr.isPresenting;
+  if (!presenting && inp.triggerEdge) sfx.swipe();
+
+  // Targets: hiders (bigger reach if they're inside a disguise) and placed decoys.
+  const targets = [];
+  for (const r of remotes.values()) {
+    if (r.role !== 'hider' || !r.has || isStealthed(r)) continue;
+    const worn = items.heldBy(r.id);
+    targets.push({ key: 'p' + r.id, x: r.head.x, z: r.head.z, y: r.head.y, bottom: r.g, top: Math.max(r.head.y, worn && worn.info.wear ? r.g + 1.8 : 0),
+      reach: worn && worn.info.wear ? worn.info.radius + 0.3 : 0.5, msg: { t: 'tag', id: r.id } });
+  }
+  for (const it of items.map.values()) {
+    if (it.type === 'decoy' && it.placedBy && !it.holder) {
+      targets.push({ key: 'd' + it.id, x: it.x, z: it.z, y: 1.3, bottom: 0, top: 1.6, reach: 0.5, msg: { t: 'decoy', id: it.id } });
+    }
+  }
+  for (const t of targets) {
+    if (now - (lastTag.get(t.key) || 0) < 500) continue;
+    let hit = false;
+    if (presenting) {
+      for (const hp of [lPos, rPos]) {
+        const cy = THREE.MathUtils.clamp(hp.y, t.bottom + 0.1, t.top);
+        if (Math.hypot(hp.x - t.x, hp.y - cy, hp.z - t.z) < t.reach) hit = true;
+      }
+    } else if (inp.triggerEdge) {
+      const dx = t.x - head.x, dz = t.z - head.z;
+      const d = Math.hypot(dx, dz);
+      const f = Math.hypot(fwd.x, fwd.z) || 1;
+      if (d < 1.5 + t.reach && Math.abs(t.y - head.y) < 1.9 && (dx * fwd.x + dz * fwd.z) / (d * f || 1) > 0.6) hit = true;
+    }
+    if (hit) {
+      lastTag.set(t.key, now);
+      net.send(t.msg);
+      if (presenting) { sfx.swipe(); haptic(0.8, 120); }
+    }
+  }
+}
+
+function updateItems(now) {
+  const held = items.heldBy(me.id);
+  const hover = grabTarget();
+  items.update({
+    myId: me.id, now, canGrab: !!me.id && canUseProps() && !held, head, hover,
+    myPose: { head, yaw: headYaw, l: lPos, r: rPos, feet: rig.position.y },
+    hidden: (id) => { const r = remotes.get(id); return !!r && me.role === 'monster' && isStealthed(r); },
+    myGrip: (hand) => {
+      if (!renderer.xr.isPresenting) return null;
+      const h = hand === 'l' ? hands.left : hands.right;
+      return h ? h.grip : null;
+    },
+    cameraQuat: renderer.xr.isPresenting ? null : camera.getWorldQuaternion(camQuat),
+    getPose: (id) => {
+      const r = remotes.get(id);
+      return r && r.has ? { head: r.head, yaw: r.yaw, l: r.l, r: r.r, feet: r.g } : null;
+    },
+    getMaterial: (id) => (id === me.id ? myAvatar.material : remotes.get(id) ? remotes.get(id).avatar.material : null),
+  });
+  const vr = renderer.xr.isPresenting;
+  if (held) propHint = held.info.wear ? `In ${held.info.name.toLowerCase()} - ${vr ? 'grip' : 'G'} to step out` : `${vr ? 'Grip' : 'G'} to drop ${held.info.name.toLowerCase()}`;
+  else if (hover) propHint = `${vr ? 'Grip' : 'Press G'}: pick up ${hover.info.name.toLowerCase()}`;
+  else propHint = '';
+}
+const camQuat = new THREE.Quaternion();
+let propHint = '';
+
+const fmt = (ms) => {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};
+const secs = (ms) => Math.max(0, Math.ceil(ms / 1000));
+
+function updateHud(now) {
+  const left = game.endsAt - now;
+  let title = 'LOBBY', color = '#ffe14d';
+  if (me.role === 'monster') { title = 'YOU ARE THE MONSTER'; color = '#ff5a4a'; }
+  else if (me.role === 'hider') { title = 'YOU ARE A HIDER'; color = '#7dff8a'; }
+  else if (me.role === 'spectator') { title = 'SPECTATING'; color = '#9ad0ff'; }
+  const lines = [];
+  if (!joined) { title = 'HIDE & PAINT'; lines.push('Press Play or Enter VR'); }
+  else if (!me.id) lines.push('Connecting...');
+  else {
+    switch (game.phase) {
+      case 'lobby':
+        lines.push(`Waiting for players (${game.total}/${game.min})`);
+        lines.push('Y / B: paint your camo');
+        lines.push('Glowing rings = props you can pick up');
+        lines.push(renderer.xr.isPresenting ? 'Jump: A. Climb: grip ladders, crates, trees + pull' : 'Jump: Space. Climb: hold Space at ladders, crates, trees');
+        break;
+      case 'countdown':
+        lines.push(`Round starts in ${secs(left)}`);
+        lines.push('Paint up! (Y or B)');
+        break;
+      case 'hide':
+        if (me.role === 'monster') {
+          lines.push(`Blindfolded... released in ${secs(left)}`);
+          lines.push(`You have a flashlight and a one-use radar`);
+        } else {
+          lines.push(`HIDE! Monster released in ${secs(left)}`);
+          lines.push('Paint (Y / B), grab a disguise, or hide in the dark');
+        }
+        lines.push(`Score ${game.myScore} / ${game.target}`);
+        break;
+      case 'hunt': {
+        const vr = renderer.xr.isPresenting;
+        lines.push(`Time ${fmt(left)}    Hiders left: ${game.hiders}`);
+        if (me.role === 'monster') {
+          if (!game.radar) lines.push('Radar used - catch them by hand!');
+          else if (now < game.radarAt) lines.push(`Radar charging... ${secs(game.radarAt - now)}s`);
+          else lines.push(`Radar ready (1 use): ${vr ? 'X' : 'R'}`);
+        } else if (me.role === 'hider') {
+          if (now < myStealthUntil) { title = `STEALTH ${((myStealthUntil - now) / 1000).toFixed(1)}s - MOVE!`; color = '#8fd8ff'; }
+          lines.push(game.bonusAt ? `Stay hidden ${fmt(game.bonusAt - now)} more: +100` : 'Stay hidden!');
+        } else lines.push('Caught - watching until the next round');
+        lines.push(`Score ${game.myScore} / ${game.target}`);
+        break;
+      }
+      case 'end':
+        lines.push(game.winner === 'monster' ? 'The monster wins!' : 'The hiders win!');
+        lines.push(`Next round in ${secs(left)}`);
+        break;
+    }
+  }
+  while (lines.length < 3) lines.push('');
+  if (propHint) lines[3] = propHint;
+  else if (body.climb) lines[3] = renderer.xr.isPresenting ? 'Climbing - pull with your hand' : 'Climbing - keep holding Space';
+  else if (nearCrawl()) lines[3] = renderer.xr.isPresenting ? 'Low tunnel - crouch down to crawl through' : 'Low tunnel - hold C to crawl through';
+  else if (me.id && inDarkZone(head.x, head.z) && !flashOn) lines[3] = `It's dark here - flashlight: ${renderer.xr.isPresenting ? 'left trigger' : 'F'}`;
+  hud.set(title, color, lines, now < flash.until ? flash.text : '');
+  hud.mesh.visible = !scoreboard.mesh.visible;  hud.setBlind(me.role === 'monster' && game.phase === 'hide');
+}
+
+let nextBeat = 0;
+let myStepDist = 0;
+const lastHead = new THREE.Vector3().copy(rig.position);
+function updateAudio(now, dt) {
+  if (!sfx.ctx) return;
+  sfx.setListener(head, fwd);
+  sfx.ambient(now, dusk);
+
+  // Footsteps you can hear from the direction they come from
+  for (const r of remotes.values()) {
+    if (!r.has || r.role === 'spectator' || isStealthed(r)) continue;
+    if (r.prevX === undefined) { r.prevX = r.head.x; r.prevZ = r.head.z; r.stepDist = 0; }
+    r.stepDist += Math.hypot(r.head.x - r.prevX, r.head.z - r.prevZ);
+    r.prevX = r.head.x; r.prevZ = r.head.z;
+    const monster = r.role === 'monster';
+    if (r.stepDist > (monster ? 1.3 : 1.0)) {
+      r.stepDist = 0;
+      if (monster) sfx.thud(r.head.x, 0.2, r.head.z, { vol: 0.9, freq: 220, ref: 3 });
+      else sfx.thud(r.head.x, 0.2, r.head.z, { vol: 0.35, freq: 500, ref: 0.8 });
+    }
+    if (monster && game.phase === 'hunt' && me.role === 'hider') {
+      if (!r.nextGrowl) r.nextGrowl = now + 6000 + Math.random() * 8000;
+      if (now > r.nextGrowl) { sfx.growl(r.head.x, r.head.y, r.head.z); r.nextGrowl = now + 9000 + Math.random() * 9000; }
+    }
+  }
+  myStepDist += Math.hypot(head.x - lastHead.x, head.z - lastHead.z);
+  lastHead.copy(head);
+  if (myStepDist > 5) myStepDist = 0; // teleported
+  if (myStepDist > 1.1) { myStepDist = 0; sfx.step(); }
+
+  if (me.role !== 'hider' || game.phase !== 'hunt') return;
+  let d = Infinity;
+  for (const r of remotes.values()) {
+    if (r.role === 'monster' && r.has) d = Math.min(d, Math.hypot(r.head.x - head.x, r.head.z - head.z));
+  }
+  if (d < 14 && now >= nextBeat) {
+    sfx.heartbeat(1 - d / 14);
+    nextBeat = now + 250 + (d / 14) * 1000;
+  }
+}
+
+// Flashlights, radar and the inventory panel, every frame.
+const othersLights = [];
+function updateGear(now) {
+  othersLights.length = 0;
+  for (const r of remotes.values()) {
+    if (!r.has || r.role === 'spectator' || (me.role === 'monster' && isStealthed(r))) continue;
+    othersLights.push({ id: r.id, on: r.flash, pos: r.l, dir: r.fd });
+  }
+  torches.update({ on: flashOn, pos: flashPos, dir: flashDir }, othersLights, head, dusk);
+  radar.update(now, head, fwd);
+
+  const vr = renderer.xr.isPresenting;
+  const rows = [{ icon: 'flash', name: 'Flashlight', state: flashOn ? 'ON' : 'off', stateColor: flashOn ? '#ffe9a0' : '#889', hint: vr ? 'L trigger' : 'F' }];
+  if (me.role === 'monster') {
+    const ready = game.radar && !radar.active;
+    const charging = ready && game.phase === 'hunt' && now < game.radarAt;
+    rows.push({ icon: 'radar', name: 'Radar', state: radar.active ? 'SCANNING' : charging ? `in ${secs(game.radarAt - now)}s` : ready ? '1 use' : 'used', stateColor: charging ? '#c9a24a' : ready || radar.active ? '#ff6a5a' : '#889', hint: vr ? 'X' : 'R' });
+  }
+  const held = items.heldBy(me.id);
+  if (held) rows.push({ icon: 'prop', name: held.type === 'decoy' ? 'Decoy' : held.type === 'branch' ? 'Branch' : 'Disguise', state: held.info.wear ? 'worn' : 'held', hint: vr ? 'grip' : 'G' });
+  inventory.set(rows, joined && !!me.id && !scoreboard.mesh.visible);
+}
+let lastSend = 0;
+const r3 = (v) => [Math.round(v.x * 1000) / 1000, Math.round(v.y * 1000) / 1000, Math.round(v.z * 1000) / 1000];
+function sendState(now) {
+  if (!me.id || now - lastSend < 66) return;
+  lastSend = now;
+  net.send({ t: 's', p: r3(head), y: Math.round(headYaw * 1000) / 1000, l: r3(lPos), r: r3(rPos), f: flashOn ? 1 : 0, fd: r3(flashDir), g: Math.round(rig.position.y * 100) / 100 });
+}
+
+// Preview options for screenshots/testing: ?dusk=0.8  ?cam=x,z,yaw,pitch (before joining)
+const qs = new URLSearchParams(location.search);
+const preview = {
+  dusk: qs.has('dusk') ? parseFloat(qs.get('dusk')) : null,
+  cam: qs.has('cam') ? qs.get('cam').split(',').map(Number) : null,
+};
+
+if (qs.has('debug')) window.__hp = { items, grabOrDrop, grabTarget, teleport, me, rig, camera, head, renderer, game, useRadar, scoreboard, world, body, keys, remotes, toggleFlash: (on) => { flashOn = on; } };
+
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.1);
+  const now = performance.now();
+  readInput();
+  updateLocal(dt);
+  updateRemotes(dt);
+  updateInteraction(now);
+  updateItems(now);
+  // The sun sets as the hunt goes on
+  let duskTarget = 0;
+  if (game.phase === 'hunt') duskTarget = THREE.MathUtils.clamp(1 - (game.endsAt - now) / (cfg.HUNT * 1000), 0, 1) * 0.95;
+  else if (game.phase === 'end') duskTarget = dusk;
+  dusk += (duskTarget - dusk) * Math.min(1, dt * 0.8);
+  if (preview.dusk != null) dusk = preview.dusk;
+  if (preview.cam && !me.id) { rig.position.set(preview.cam[0], 0, preview.cam[1]); rig.rotation.y = preview.cam[2]; camera.rotation.x = preview.cam[3] || 0; }
+  world.update(now / 1000, head, dusk);
+  updateGear(now);
+  updateHud(now);
+  updateAudio(now, dt);
+  sendState(now);
+  renderer.render(scene, camera);
+});

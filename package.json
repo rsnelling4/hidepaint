@@ -1,0 +1,17 @@
+{
+  "name": "hide-and-paint-vr",
+  "version": "0.1.0",
+  "description": "Multiplayer WebXR hide-and-seek: hide from the monster, paint yourself to blend in. Runs in the Meta Quest browser.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js",
+    "fast": "node -e \"process.env.FAST='1';require('./server.js')\""
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

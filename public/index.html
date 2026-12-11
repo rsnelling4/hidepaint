@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hide &amp; Paint - VR Monster Hide and Seek</title>
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="theme-color" content="#1b2a1a">
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #000; font-family: system-ui, sans-serif; color: #fff; }
+    canvas { display: block; }
+    #overlay {
+      position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+      background: radial-gradient(ellipse at center, rgba(20, 40, 25, 0.85), rgba(0, 0, 0, 0.92));
+    }
+    #overlay.hidden { display: none; }
+    .card { width: min(520px, 92vw); padding: 28px 32px; border-radius: 18px; background: rgba(20, 24, 22, 0.9); box-shadow: 0 10px 40px #000; }
+    h1 { margin: 0 0 4px; font-size: 38px; letter-spacing: 1px; }
+    h1 span { color: #7dff8a; }
+    .tag { margin: 0 0 20px; color: #b9c7bd; }
+    label { display: block; margin: 10px 0 4px; font-size: 14px; color: #b9c7bd; }
+    input { width: 100%; box-sizing: border-box; padding: 10px 12px; font-size: 18px; border-radius: 10px; border: 1px solid #3a4a3f; background: #0e1310; color: #fff; }
+    .buttons { display: flex; gap: 12px; margin-top: 20px; }
+    button { flex: 1; padding: 14px; font-size: 18px; font-weight: 700; border: 0; border-radius: 12px; cursor: pointer; }
+    #vr { background: #7dff8a; color: #0b1a0e; }
+    #vr:disabled { background: #44524a; color: #9aa59e; cursor: default; }
+    #play { background: #2f3b34; color: #fff; }
+    details { margin-top: 18px; color: #b9c7bd; font-size: 14px; line-height: 1.5; }
+    summary { cursor: pointer; color: #fff; }
+    #crosshair { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); font-size: 22px; display: none; pointer-events: none; text-shadow: 0 0 3px #000; }
+    #paused { position: fixed; top: 16px; left: 50%; transform: translateX(-50%); padding: 8px 14px; border-radius: 10px; background: rgba(0,0,0,.6); display: none; pointer-events: none; }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="overlay">
+    <div class="card">
+      <h1>HIDE &amp; <span>PAINT</span></h1>
+      <p class="tag">Hide from the monster. Paint yourself to blend in, hide in the dark. First to 1000 points wins!</p>
+      <label for="name">Your name</label>
+      <input id="name" maxlength="16" placeholder="Player">
+      <label for="room">Room (leave blank for the public room, or type a code to play with friends)</label>
+      <input id="room" maxlength="20" placeholder="public">
+      <div class="buttons">
+        <button id="vr" disabled>Checking VR...</button>
+        <button id="play">Play on desktop</button>
+      </div>
+      <details>
+        <summary>How to play</summary>
+        <p><b>Quest controls:</b> Left stick = move. <b>Swing your arms</b> while moving to sprint for a moment. Right stick = turn. <b>Left trigger</b> = flashlight. <b>Y</b> or <b>B</b> = open/close the paint booth. <b>A</b> = jump. <b>Grip</b> a ladder, crate or tree and pull to climb. Monster: <b>X</b> = radar (once per round, after 15 s).
+          In the paint booth: point at your mannequin and hold <b>trigger</b> to paint, point at <i>anything in the world</i> and press trigger to pick up its colour,
+          <b>A/X</b> = fill whole body, <b>grip</b> = change brush size, right stick = spin the mannequin.</p>
+        <p><b>Props:</b> look for glowing rings. Press <b>grip</b> to wear a disguise (crate stack, hay bales, barrel, bush) -
+          they look exactly like the real ones on the map, so crouch and stay still! Or carry a leafy branch to cover your face,
+          or set down a <b>decoy</b> that wears your paint and fools the monster's radar. Grip again to drop.</p>
+        <p>Up to 12 players: 1 monster, everyone else hides. The monster changes every round. Caught hiders become ghosts until the next round.
+          Hiders get <b>+100</b> for every 2 minutes they stay hidden, the monster <b>+100</b> per catch. First to <b>1000</b> wins.
+          The barn, shed, Echo Cave and Dark Hollow are pitch dark: bring a flashlight (others can see its beam). The Echo Cave has secret hiding spots: look for a low tunnel (crouch: C) and a wall that isn't what it seems.
+          When the radar pings, hiders get <b>3 seconds of stealth</b> to slip away. Hiders are a bit faster than the monster, but its sprint is stronger.</p>
+        <p>Monster: touch a hider with your hands to catch them. Duck down in real life to hide in bushes and corn!</p>
+        <p><b>Desktop controls:</b> WASD move, Shift = sprint (short burst), Space = jump (hold against ladders/crates/trees to climb), F = flashlight, R = radar (monster), mouse look (click to capture mouse), C = crouch, P = paint booth, click = paint / pick colour / catch,
+          G = pick up / drop props, F = fill, B = brush size, Q/E = spin mannequin.</p>
+      </details>
+      <p style="text-align:center;font-size:13px;opacity:.6;margin:14px 0 0"><a href="privacy.html" target="_blank" style="color:inherit">Privacy policy</a></p>
+    </div>
+  </div>
+  <div id="crosshair">+</div>
+  <div id="paused">Click to look around - Esc frees the mouse</div>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

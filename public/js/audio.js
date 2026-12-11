@@ -1,0 +1,146 @@
+// Synthesized sound: effects, 3D positional footsteps/growls, and ambience
+// (wind, birdsong by day, crickets at dusk). No audio files needed.
+export class Sfx {
+  init() {
+    if (this.ctx) { this.ctx.resume(); return; }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    this.ctx = new AC();
+    this.master = this.ctx.createGain();
+    this.master.gain.value = 0.7;
+    this.master.connect(this.ctx.destination);
+    this.startWind();
+    this.nextAmbient = 0;
+  }
+
+  tone(freq, dur, { type = 'sine', vol = 0.3, slide = 0, delay = 0, out = null } = {}) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const t = ctx.currentTime + delay;
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(freq, t);
+    if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(20, freq + slide), t + dur);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(Math.max(0.0002, vol), t + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g).connect(out || this.master);
+    o.start(t);
+    o.stop(t + dur + 0.05);
+  }
+
+  noiseBuffer() {
+    if (this._noise) return this._noise;
+    const len = this.ctx.sampleRate * 2;
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    this._noise = buf;
+    return buf;
+  }
+
+  startWind() {
+    const ctx = this.ctx;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer();
+    src.loop = true;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 380;
+    const g = ctx.createGain();
+    g.gain.value = 0.05;
+    const lfo = ctx.createOscillator();
+    lfo.frequency.value = 0.09;
+    const lfoGain = ctx.createGain();
+    lfoGain.gain.value = 0.035;
+    lfo.connect(lfoGain).connect(g.gain);
+    src.connect(lp).connect(g).connect(this.master);
+    src.start();
+    lfo.start();
+  }
+
+  // A short noise burst (footstep) placed in 3D space.
+  thud(x, y, z, { vol = 0.4, freq = 300, ref = 1.5 } = {}) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer();
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'lowpass';
+    bp.frequency.value = freq;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+    src.connect(bp).connect(g).connect(this.panner(x, y, z, ref));
+    src.start(t, Math.random() * 1.5, 0.2);
+  }
+
+  panner(x, y, z, ref = 1.5) {
+    const p = this.ctx.createPanner();
+    p.panningModel = 'HRTF';
+    p.distanceModel = 'inverse';
+    p.refDistance = ref;
+    p.rolloffFactor = 1.3;
+    if (p.positionX) { p.positionX.value = x; p.positionY.value = y; p.positionZ.value = z; }
+    else p.setPosition(x, y, z);
+    p.connect(this.master);
+    return p;
+  }
+
+  growl(x, y, z) {
+    if (!this.ctx) return;
+    const out = this.panner(x, y, z, 4);
+    this.tone(95, 1.1, { type: 'sawtooth', vol: 0.4, slide: -40, out });
+    this.tone(70, 1.1, { type: 'square', vol: 0.15, slide: -25, out });
+  }
+
+  // Keep the listener in sync with the player's head.
+  setListener(pos, fwd) {
+    const l = this.ctx && this.ctx.listener;
+    if (!l) return;
+    if (l.positionX) {
+      l.positionX.value = pos.x; l.positionY.value = pos.y; l.positionZ.value = pos.z;
+      l.forwardX.value = fwd.x; l.forwardY.value = fwd.y; l.forwardZ.value = fwd.z;
+      l.upX.value = 0; l.upY.value = 1; l.upZ.value = 0;
+    } else {
+      l.setPosition(pos.x, pos.y, pos.z);
+      l.setOrientation(fwd.x, fwd.y, fwd.z, 0, 1, 0);
+    }
+  }
+
+  // Birds by day, crickets at dusk. Call every frame.
+  ambient(nowMs, dusk) {
+    if (!this.ctx || nowMs < this.nextAmbient) return;
+    if (Math.random() > dusk) {
+      const f = 2200 + Math.random() * 1800;
+      const n = 2 + Math.floor(Math.random() * 3);
+      for (let i = 0; i < n; i++) this.tone(f + Math.random() * 300, 0.09, { vol: 0.035, slide: (Math.random() - 0.3) * 900, delay: i * 0.13 });
+      this.nextAmbient = nowMs + 2500 + Math.random() * 5000;
+    } else {
+      for (let i = 0; i < 6; i++) this.tone(4300, 0.03, { type: 'triangle', vol: 0.02, delay: i * 0.055 });
+      this.nextAmbient = nowMs + 700 + Math.random() * 1400;
+    }
+  }
+
+  ping() { // sonar: a ping and two fading echoes
+    this.tone(1250, 0.9, { vol: 0.3, slide: -150 });
+    this.tone(1250, 0.7, { vol: 0.1, slide: -150, delay: 0.45 });
+    this.tone(1250, 0.6, { vol: 0.04, slide: -150, delay: 0.9 });
+  }
+  blip() { this.tone(1800, 0.08, { type: 'square', vol: 0.06 }); }
+  click() { this.tone(2400, 0.025, { type: 'square', vol: 0.08 }); this.tone(900, 0.03, { type: 'square', vol: 0.05, delay: 0.03 }); }
+  distantPing() { this.tone(1250, 0.6, { vol: 0.08, slide: -150 }); }
+  bonus() { [784, 1047, 1319].forEach((f, i) => this.tone(f, 0.18, { vol: 0.16, delay: i * 0.08 })); }
+  roar() { this.tone(110, 1.3, { type: 'sawtooth', vol: 0.35, slide: -60 }); this.tone(82, 1.3, { type: 'square', vol: 0.12, slide: -40 }); }
+  heartbeat(v) { this.tone(60, 0.15, { vol: 0.6 * v }); this.tone(52, 0.15, { vol: 0.45 * v, delay: 0.18 }); }
+  beep() { this.tone(660, 0.12, { type: 'square', vol: 0.12 }); }
+  caught() { this.tone(320, 0.6, { type: 'sawtooth', vol: 0.3, slide: -220 }); }
+  swipe() { this.tone(500, 0.12, { type: 'triangle', vol: 0.15, slide: -300 }); }
+  pick() { this.tone(1200, 0.07, { vol: 0.12 }); }
+  grab() { this.tone(300, 0.1, { type: 'triangle', vol: 0.2, slide: 250 }); }
+  drop() { this.tone(420, 0.12, { type: 'triangle', vol: 0.18, slide: -250 }); }
+  step() { this.tone(110, 0.06, { type: 'triangle', vol: 0.05 }); }
+  win() { [523, 659, 784, 1047].forEach((f, i) => this.tone(f, 0.3, { vol: 0.2, delay: i * 0.12 })); }
+}
