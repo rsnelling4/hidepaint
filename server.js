@@ -38,6 +38,8 @@ const CFG = {
   COIN_CATCH: 20,                // monster, per catch
   COIN_SWEEP: 30,                // monster caught everyone
   COIN_PLAY: 10,                 // everyone who played the round
+  COIN_RIP: 5,                   // monster, per limb ripped off
+  RIP_SAFE_MS: 1500,             // after losing a limb, a hider can't be grabbed again for this long (time to run)
   FREEZE_MS: 3000, FREEZE_RANGE: 22,
   BLIND_MS: 4000, BLIND_RADIUS: 6, GRENADE_RANGE: 11, GRENADE_FUSE: 900,
   CLOAK_MS: 10000,
@@ -63,6 +65,11 @@ let MAPS = {}, LOBBY = 'hub', VOTABLE = [];
 const mapOf = (room) => MAPS[room.map] || MAPS[LOBBY];
 // Customisation: face colour (inside the paint image), hat and accessory (sent as numbers).
 const LOOK_MAX = { skin: 8, hat: 8, extra: 5 };
+// Limbs a hider still has (bits): 1 left arm, 2 right arm, 4 left leg, 8 right leg.
+// The monster rips one off per grab; grabbing the head (or a hider with no limbs left) catches them.
+const LIMBS = { armL: 1, armR: 2, legL: 4, legR: 8 };
+const ALL_LIMBS = 15;
+const LIMB_NAME = { armL: 'left arm', armR: 'right arm', legL: 'left leg', legR: 'right leg' };
 const cleanLook = (l) => {
   const n = (v, max) => (Number.isInteger(v) && v >= 0 && v < max ? v : 0);
   return { skin: n(l && l.skin, LOOK_MAX.skin), hat: n(l && l.hat, LOOK_MAX.hat), extra: n(l && l.extra, LOOK_MAX.extra) };
@@ -228,6 +235,8 @@ function coin(p, n, why) {
   wallet(p, { gain: n, why });
 }
 function clearGear(p) {
+  p.limbs = ALL_LIMBS; // limbs grow back every round
+  p.ripSafeUntil = 0;
   p.gear = new Set();
   p.uses = {};
   p.ready = false;
@@ -255,8 +264,8 @@ function broadcastGame(room) {
     target: CFG.WIN_SCORE,
     map: room.map,
     votes: room.map === LOBBY ? voteCounts(room) : null,
-    // [id, name, role, score, ready in the shop, map voted for]
-    players: [...room.players.values()].map((p) => [p.id, p.name, p.role, p.score, p.ready ? 1 : 0, room.votes.get(p.id) || '']),
+    // [id, name, role, score, ready in the shop, map voted for, limbs left]
+    players: [...room.players.values()].map((p) => [p.id, p.name, p.role, p.score, p.ready ? 1 : 0, room.votes.get(p.id) || '', p.limbs]),
   });
 }
 
@@ -491,6 +500,7 @@ function join(ws, m) {
     paint: validPaint(m.paint),
     lastTag: 0, score: 0, roundPts: 0, roundCoins: 0, playedRound: -1,
     token: typeof m.token === 'string' && /^[a-z0-9]{8,40}$/.test(m.token) ? m.token : 'anon' + nextId,
+    limbs: ALL_LIMBS, ripSafeUntil: 0,
     coins: CFG.START_COINS, gear: new Set(), uses: {}, ready: false, cloakUntil: 0, frozenUntil: 0, blindUntil: 0,
     flash: false, fd: [0, 0, -1], // flashlight on + pointing direction
     g: 0, // feet height (standing on crates, up a tree, ...)
@@ -542,13 +552,27 @@ function handle(p, m) {
       if (!target || target.role !== 'hider') break;
       if (dist2D(p.pos, target.pos) > CFG.TAG_RANGE) break;
       if (Math.abs(p.pos[1] - target.pos[1]) > CFG.TAG_RANGE + 0.5) break; // they're up on something
-      if (now() < target.stealthUntil) break; // slipping away after the radar ping
+      if (now() < target.stealthUntil || now() < target.ripSafeUntil) break; // slipping away (radar ping / just lost a limb)
       p.lastTag = now();
+      // Grabbed an arm or a leg: it comes off (if they have any left). The head: caught.
+      let part = m.part in LIMBS ? m.part : m.part === 'head' ? 'head' : null;
+      if (part !== 'head' && target.limbs) {
+        if (!part || !(target.limbs & LIMBS[part])) part = Object.keys(LIMBS).find((k) => target.limbs & LIMBS[k]);
+        target.limbs &= ~LIMBS[part];
+        target.ripSafeUntil = now() + CFG.RIP_SAFE_MS;
+        if (!(target.limbs & 3)) dropHeld(target); // no arms: can't hold anything
+        coin(p, CFG.COIN_RIP, 'ripped off a limb');
+        broadcast(room, { t: 'fx', kind: 'rip', id: target.id, part, from: p.id, limbs: target.limbs });
+        broadcast(room, { t: 'event', kind: 'rip', id: target.id, part, msg: `${p.name} ripped off ${target.name}'s ${LIMB_NAME[part]}!` });
+        broadcastGame(room);
+        break;
+      }
+      broadcast(room, { t: 'fx', kind: 'rip', id: target.id, part: 'head', from: p.id, limbs: target.limbs });
       target.role = 'spectator'; // caught: watch the rest of the round as a ghost (only ever 1 monster)
       dropHeld(target);
       award(p, CFG.CATCH_PTS);
       coin(p, CFG.COIN_CATCH, 'catch');
-      broadcast(room, { t: 'event', kind: 'caught', id: target.id, msg: `${p.name} caught ${target.name}! +${CFG.CATCH_PTS}` });
+      broadcast(room, { t: 'event', kind: 'caught', id: target.id, msg: `${p.name} ripped off ${target.name}'s head! +${CFG.CATCH_PTS}` });
       broadcastGame(room);
       if (!checkMatch(room)) checkEnd(room);
       break;
@@ -677,6 +701,7 @@ function handle(p, m) {
     }
     case 'grab': {
       if (p.role !== 'hider' && p.role !== 'lobby') break;
+      if (!(p.limbs & 3)) break; // no arms
       if (room.items.some((i) => i.holder === p.id)) break;
       const it = room.items.find((i) => i.id === m.id);
       if (!it || it.holder) break;

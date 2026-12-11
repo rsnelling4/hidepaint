@@ -55,6 +55,48 @@ export class Fx {
     });
   }
 
+  // A ripped-off body part: flies away from the monster, tumbling, bounces once,
+  // lies on the ground for a few seconds and shrinks away. Puff of white stuffing.
+  fling(obj, dir) {
+    const p0 = obj.position.clone();
+    const v = new THREE.Vector3(dir.x, 0, dir.z);
+    if (v.lengthSq() < 1e-6) v.set(Math.random() - 0.5, 0, Math.random() - 0.5);
+    v.normalize().multiplyScalar(2.2 + Math.random()).setY(3.2 + Math.random());
+    const w = new THREE.Vector3(Math.random() * 12 - 6, Math.random() * 12 - 6, Math.random() * 12 - 6);
+    const q0 = new THREE.Euler().copy(obj.rotation);
+    const dur = 5000, floor = 0.08;
+    let landT = null;
+    const pLand = new THREE.Vector3();
+    this._add(obj, dur, (k) => {
+      const t = (k * dur) / 1000;
+      if (landT == null) {
+        obj.position.set(p0.x + v.x * t, p0.y + v.y * t - 7 * t * t, p0.z + v.z * t);
+        obj.rotation.set(q0.x + w.x * t, q0.y + w.y * t, q0.z + w.z * t);
+        if (t > 0.1 && obj.position.y <= floor) { landT = t; obj.position.y = floor; pLand.copy(obj.position); }
+      } else {
+        const tb = t - landT, hop = Math.max(0, 1.2 * tb - 7 * tb * tb); // one little bounce
+        obj.position.set(pLand.x + v.x * 0.15 * Math.min(tb, 0.35), floor + hop, pLand.z + v.z * 0.15 * Math.min(tb, 0.35));
+      }
+      obj.scale.setScalar(k > 0.85 ? (1 - k) / 0.15 : 1);
+    });
+    // stuffing puff
+    const puff = new THREE.Group();
+    const mat = new THREE.MeshBasicMaterial({ color: 0xfff8ee, transparent: true, opacity: 0.95, depthWrite: false });
+    const geo = new THREE.IcosahedronGeometry(0.05, 0);
+    const bits = [];
+    for (let i = 0; i < 12; i++) {
+      const m = new THREE.Mesh(geo, mat);
+      puff.add(m);
+      bits.push([m, new THREE.Vector3(Math.random() - 0.5, Math.random() * 0.8, Math.random() - 0.5).normalize().multiplyScalar(1 + Math.random() * 1.5)]);
+    }
+    puff.position.copy(p0);
+    this._add(puff, 900, (k) => {
+      const t = k * 0.9;
+      for (const [m, d] of bits) { m.position.set(d.x * t, d.y * t - 2 * t * t, d.z * t); m.scale.setScalar(1 + k * 1.5); }
+      mat.opacity = 0.95 * (1 - k);
+    });
+  }
+
   // Ice block around a frozen player (feet at y, centre x/z). Call every frame; frozen=false removes it.
   setIce(id, frozen, x, y, z) {
     let m = this.ice.get(id);
@@ -76,7 +118,7 @@ export class Fx {
       const k = (now - e.t0) / e.dur;
       if (k >= 1) {
         this.scene.remove(e.obj);
-        e.obj.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
+        if (!e.obj.userData.keep) e.obj.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
         this.live.splice(i, 1);
       } else e.update(Math.max(0, k));
     }

@@ -17,8 +17,15 @@ automatically into `public-2`, `public-3`, and so on. Named rooms (for playing w
 2. **Shop (20 s)**: one player becomes the monster (it **rotates every round**: whoever has gone longest without being the
    monster is next). Everyone spends coins on gear for this round, then presses **Ready**. The shop closes early once everyone is ready.
 3. **Hide (45 s)**: the monster is locked blindfolded in the cage at the north end while the hiders hide.
-4. **Hunt (5 min)**: the monster hunts. Touch a hider with your hands to catch them. Caught hiders become
-   invisible ghosts and spectate until the next round. There is only ever one monster.
+4. **Hunt (5 min)**: the monster hunts. Grabbing a hider rips off whatever part the monster touched, in
+   plush-toy style (a puff of stuffing, no blood):
+   - **Head**: the hider is caught. Caught hiders become invisible ghosts and spectate until the next round.
+   - **Arm or leg**: the limb pops off and the hider gets 1.5 s to run (the monster earns +5 coins).
+     With one leg you're slower, and with no legs you crawl and can't jump. A missing arm means that hand
+     can't climb or carry props.
+   - With no limbs left, any grab takes the head. Limbs grow back next round.
+
+   There is only ever one monster.
 5. The monster wins the round if everyone is caught. The hiders win if anyone survives the timer.
 6. **Scoreboard** after every round (with the coins you earned). Then the next monster takes over.
 
@@ -152,7 +159,7 @@ Everything is generated in code (no downloaded models or image files):
 | Pick up / drop a prop | Grip (either hand) | G |
 | Brush size (in paint booth) | Grip | B |
 | Spin mannequin | Right stick | Q / E |
-| Catch (monster) | Touch a hider with your hand | Click a hider within 2 m |
+| Grab / rip (monster) | Touch a hider's head or limb with your hand | Aim at a head or limb and click within 2 m |
 | Flashlight on/off | Left trigger | F (outside the paint booth) |
 | Lobby menu (map vote, shop, look) | X | Tab |
 | Vote for a map | Stand on its glowing pad in the lobby | same |

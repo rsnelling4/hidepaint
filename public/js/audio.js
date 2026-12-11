@@ -137,6 +137,12 @@ export class Sfx {
   heartbeat(v) { this.tone(60, 0.15, { vol: 0.6 * v }); this.tone(52, 0.15, { vol: 0.45 * v, delay: 0.18 }); }
   beep() { this.tone(660, 0.12, { type: 'square', vol: 0.12 }); }
   caught() { this.tone(320, 0.6, { type: 'sawtooth', vol: 0.3, slide: -220 }); }
+  // a body part pops off: cartoon "pop" + a fabric rip
+  rip(x, y, z) {
+    this.thud(x, y, z, { vol: 0.7, freq: 160, ref: 2.5 });
+    this.tone(900, 0.09, { type: 'square', vol: 0.12, slide: -650 });
+    this.tone(1400, 0.22, { type: 'sawtooth', vol: 0.07, slide: -1100, delay: 0.04 });
+  }
   swipe() { this.tone(500, 0.12, { type: 'triangle', vol: 0.15, slide: -300 }); }
   pick() { this.tone(1200, 0.07, { vol: 0.12 }); }
   grab() { this.tone(300, 0.1, { type: 'triangle', vol: 0.2, slide: 250 }); }

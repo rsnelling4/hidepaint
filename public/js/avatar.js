@@ -364,6 +364,45 @@ export class Avatar {
     this.updateAccessories();
   }
 
+  // Which limbs are still on (bits: 1 left arm, 2 right arm, 4 left leg, 8 right leg).
+  setLimbs(mask = 15) {
+    this.limbs = mask;
+    for (let i = 0; i < 2; i++) {
+      const leg = !!(mask & (4 << i));
+      this.legs[i].visible = leg;
+      this.feet[i].visible = leg;
+    }
+  }
+  hasArm(i) { return this.limbs == null || !!(this.limbs & (1 << i)); }
+
+  // A copy of one body part ('armL', 'armR', 'legL', 'legR' or 'head') where it is
+  // right now, in world space, ready to fly off. Shares geometry + paint.
+  detach(part) {
+    this.root.updateMatrixWorld(true);
+    const src = part === 'head' ? [this.headGroup]
+      : part === 'armL' ? [this.arms[0], this.hands[0]] : part === 'armR' ? [this.arms[1], this.hands[1]]
+      : part === 'legL' ? [this.legs[0], this.feet[0]] : [this.legs[1], this.feet[1]];
+    const g = new THREE.Group();
+    const centre = new THREE.Vector3();
+    src[src.length - 1].getWorldPosition(centre);
+    if (part !== 'head') centre.lerp(src[0].getWorldPosition(new THREE.Vector3()), 0.5);
+    g.position.copy(centre);
+    for (const m of src) {
+      const c = part === 'head' ? m.clone(true) : new THREE.Mesh(m.geometry, m.material);
+      m.matrixWorld.decompose(c.position, c.quaternion, c.scale);
+      c.position.sub(centre);
+      c.visible = true;
+      c.traverse((o) => { o.visible = o.visible || o === c; });
+      g.add(c);
+    }
+    if (part === 'head') { // the hat + accessory fly with it (only if they were on)
+      const h = g.children[0];
+      h.traverse((o) => { if (o.userData.bubble) o.visible = false; });
+    }
+    g.userData.keep = true; // shares the avatar's geometry + material: don't dispose
+    return g;
+  }
+
   // Fade the player's skin (stealth / cloak). 1 = solid.
   setFade(a) {
     if (this.fade === a) return;
@@ -449,8 +488,8 @@ export class Avatar {
     this.root.updateMatrixWorld(true);
     for (let i = 0; i < 2; i++) {
       const p = i === 0 ? l : r, hand = this.hands[i], arm = this.arms[i];
-      hand.visible = !!p;
-      arm.visible = !!p && !this.armsHidden;
+      hand.visible = !!p && this.hasArm(i);
+      arm.visible = hand.visible && !this.armsHidden;
       if (!p) continue;
       this.root.worldToLocal(hand.position.copy(p));
       hand.rotation.y = yaw;

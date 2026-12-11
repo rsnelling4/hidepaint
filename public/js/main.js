@@ -70,7 +70,12 @@ let cfg = { HUNT: 300 };
 let dusk = 0;
 
 // ------------------------------------------------------------ local player
-const me = { id: null, role: 'lobby', name: '' };
+const me = { id: null, role: 'lobby', name: '', limbs: 15 };
+// Limbs (bits): 1 left arm, 2 right arm, 4 left leg, 8 right leg. The monster rips them off.
+const LIMB_BIT = { armL: 1, armR: 2, legL: 4, legR: 8 };
+const LIMB_NAME = { armL: 'left arm', armR: 'right arm', legL: 'left leg', legR: 'right leg' };
+const legsLeft = () => ((me.limbs >> 2) & 1) + ((me.limbs >> 3) & 1);
+const hasArm = (hand) => !!(me.limbs & (hand === 'l' ? 1 : 2));
 const myAvatar = new Avatar(true);
 scene.add(myAvatar.root);
 try {
@@ -216,6 +221,7 @@ function getRemote(id) {
     r.bubble.scale.setScalar(0.24);
     r.bubble.position.y = 0.5;
     r.bubble.visible = false;
+    r.bubble.userData.bubble = true;
     r.avatar.headGroup.add(r.bubble);
     scene.add(r.avatar.root);
     remotes.set(id, r);
@@ -276,17 +282,19 @@ net.on('game', (m) => {
   if (m.map) { game.map = m.map; loadMap(m.map); }
   game.votes = m.votes || {};
   const seen = new Set();
-  for (const [id, name, role, score, ready, voted] of m.players) {
+  for (const [id, name, role, score, ready, voted, limbs = 15] of m.players) {
     if (role === 'hider') game.hiders++;
     if (ready) game.ready++;
     if (id === me.id) {
       me.role = role;
       game.myScore = score;
       myVote = voted || '';
+      if (me.limbs !== limbs) { me.limbs = limbs; myAvatar.setLimbs(limbs); }
       continue;
     }
     const r = getRemote(id);
     r.name = name;
+    if (r.avatar.limbs !== limbs) r.avatar.setLimbs(limbs);
     if (r.role !== role) { r.role = role; r.avatar.setRole(role); }
     seen.add(id);
   }
@@ -353,6 +361,24 @@ net.on('fx', (m) => {
     const from = headOf(m.from, _a);
     if (from) fx.lob(from, _b.set(m.x, 0.15, m.z), m.fuse);
     sfx.swipe();
+  } else if (m.kind === 'rip') {
+    // a body part flies off, away from the monster
+    const av = m.id === me.id ? myAvatar : remotes.get(m.id) && remotes.get(m.id).avatar;
+    const r = remotes.get(m.id);
+    const at = m.id === me.id ? head : r && r.has ? r.head : null;
+    if (av && at) {
+      const piece = av.detach(m.part);
+      const from = headOf(m.from, _a);
+      fx.fling(piece, from ? _b.copy(at).sub(from) : _b.set(0, 0, 0));
+      sfx.rip(at.x, at.y - 0.5, at.z);
+      if (m.part !== 'head') av.setLimbs(m.limbs);
+    }
+    if (m.id === me.id && m.part !== 'head') {
+      me.limbs = m.limbs;
+      haptic(1, 250);
+      const legs = legsLeft(), arms = (me.limbs & 1) + ((me.limbs >> 1) & 1);
+      flashMsg(`The monster ripped off your ${LIMB_NAME[m.part]}! RUN! ${legs < 2 && m.part.startsWith('leg') ? '(slower now)' : arms === 0 ? '(no arms: no climbing or props)' : ''}`, 3500);
+    }
   } else if (m.kind === 'bang') {
     fx.bang(_b.set(m.x, 1.2, m.z));
     sfx.bang(m.x, 1.2, m.z);
@@ -409,7 +435,7 @@ net.on('event', (m) => {
   if (m.kind === 'caught') {
     if (m.id === me.id) {
       sfx.caught(); haptic(1, 500);
-      flashMsg("You've been caught! You're a ghost until the next round.", 6000);
+      flashMsg("The monster ripped your head off! You're a ghost until the next round.", 6000);
     } else sfx.swipe();
   }
   if (m.kind === 'decoy') sfx.drop();
@@ -765,7 +791,8 @@ function updateLocal(dt) {
   const moving = !still && !!(inp.mx || inp.my);
   updateSprint(dt, presenting, moving);
   if (moving) {
-    const speed = (me.role === 'monster' ? SPEED.monster : SPEED.hider) * sprint.mult * (body.climb ? 0.5 : 1);
+    const legPenalty = me.role === 'hider' ? [0.45, 0.72, 1][legsLeft()] : 1; // hopping on one leg / dragging yourself
+    const speed = (me.role === 'monster' ? SPEED.monster : SPEED.hider) * sprint.mult * (body.climb ? 0.5 : 1) * legPenalty;
     moveFwd.set(fwd.x, 0, fwd.z).normalize();
     moveRight.set(-moveFwd.z, 0, moveFwd.x);
     rig.position.addScaledVector(moveFwd, -inp.my * speed * dt);
@@ -813,6 +840,7 @@ const _hp = new THREE.Vector3();
 const handGrip = (hand) => { const h = hand === 'l' ? hands.left : hands.right; return h ? h.grip : null; };
 
 function gripPress(hand, presenting) {
+  if (!hasArm(hand) && !items.heldBy(me.id)) { flashMsg(`No ${hand === 'l' ? 'left' : 'right'} arm - it grows back next round`, 1500); return; }
   if (presenting && !items.heldBy(me.id) && !grabTarget()) {
     const g = handGrip(hand);
     if (g) {
@@ -847,7 +875,7 @@ function updateBody(dt, presenting, caged, still) {
     rig.updateMatrixWorld(true);
     camera.getWorldPosition(head);
     let touch = null;
-    if (inp.jump && !still) {
+    if (inp.jump && !still && (me.limbs & 3)) {
       for (const c of world.colliders) {
         if (c.climb && feet < c.top && footDist(c, head.x, head.z) < HEAD_RADIUS + 0.15) { touch = c; break; }
       }
@@ -864,7 +892,7 @@ function updateBody(dt, presenting, caged, still) {
     } else body.climb = null;
   }
   // --- jump
-  if (inp.jumpEdge && !still && body.grounded && !body.climb && !body.mantle) { body.vy = hasGear('jump') ? JUMP_V_BOOTS : JUMP_V; body.grounded = false; sfx.step(); }
+  if (inp.jumpEdge && !still && body.grounded && !body.climb && !body.mantle && legsLeft() > 0) { body.vy = hasGear('jump') ? JUMP_V_BOOTS : JUMP_V; body.grounded = false; sfx.step(); }
 
   rig.position.y = feet;
   rig.updateMatrixWorld(true);
@@ -1015,7 +1043,7 @@ function aimRay() {
 }
 
 // ------------------------------------------------------------ props: grab / drop
-const canUseProps = () => me.role === 'hider' || me.role === 'lobby';
+const canUseProps = () => (me.role === 'hider' || me.role === 'lobby') && !!(me.limbs & 3);
 const snapYaw = (y) => Math.round(y / (Math.PI / 2)) * (Math.PI / 2);
 function grabTarget() {
   if (!me.id || !canUseProps() || items.heldBy(me.id)) return null;
@@ -1040,6 +1068,13 @@ function grabOrDrop(hand) {
 }
 
 const lastTag = new Map();
+// Which part of a hider a grab at (x, y, z) lands on: head (top), arms (middle), legs (bottom); left/right from their facing.
+function partAt(r, x, y, z) {
+  const rel = (y - r.g) / Math.max(0.5, r.head.y + 0.15 - r.g);
+  if (rel > 0.78) return 'head';
+  const side = (x - r.head.x) * Math.cos(r.yaw) - (z - r.head.z) * Math.sin(r.yaw) < 0 ? 'L' : 'R';
+  return (rel < 0.42 ? 'leg' : 'arm') + side;
+}
 function updateInteraction(now) {
   if (autoMenu && menuAllowed() && world.id === LOBBY && !menu.open) { autoMenu = false; toggleMenu('map'); }
   if (menu.open) {
@@ -1107,7 +1142,7 @@ function updateInteraction(now) {
     if (r.role !== 'hider' || !r.has || isStealthed(r)) continue;
     const worn = items.heldBy(r.id);
     targets.push({ key: 'p' + r.id, x: r.head.x, z: r.head.z, y: r.head.y, bottom: r.g, top: Math.max(r.head.y, worn && worn.info.wear ? r.g + 1.8 : 0),
-      reach: worn && worn.info.wear ? worn.info.radius + 0.3 : 0.5, msg: { t: 'tag', id: r.id } });
+      reach: worn && worn.info.wear ? worn.info.radius + 0.3 : 0.5, msg: { t: 'tag', id: r.id }, r });
   }
   for (const it of items.map.values()) {
     if (it.type === 'decoy' && it.placedBy && !it.holder) {
@@ -1116,20 +1151,22 @@ function updateInteraction(now) {
   }
   for (const t of targets) {
     if (now - (lastTag.get(t.key) || 0) < 500) continue;
-    let hit = false;
+    let hit = null;
     if (presenting) {
       for (const hp of [lPos, rPos]) {
         const cy = THREE.MathUtils.clamp(hp.y, t.bottom + 0.1, t.top);
-        if (Math.hypot(hp.x - t.x, hp.y - cy, hp.z - t.z) < t.reach) hit = true;
+        if (Math.hypot(hp.x - t.x, hp.y - cy, hp.z - t.z) < t.reach) hit = hp;
       }
     } else if (inp.triggerEdge) {
       const dx = t.x - head.x, dz = t.z - head.z;
       const d = Math.hypot(dx, dz);
       const f = Math.hypot(fwd.x, fwd.z) || 1;
-      if (d < 1.5 + t.reach && Math.abs(t.y - head.y) < 1.9 && (dx * fwd.x + dz * fwd.z) / (d * f || 1) > 0.6) hit = true;
+      // desktop: the grab lands where the crosshair points at that distance (look down = legs, level = head)
+      if (d < 1.5 + t.reach && Math.abs(t.y - head.y) < 1.9 && (dx * fwd.x + dz * fwd.z) / (d * f || 1) > 0.6) hit = _a.set(head.x + fwd.x / f * d, head.y + fwd.y / f * d, head.z + fwd.z / f * d);
     }
     if (hit) {
       lastTag.set(t.key, now);
+      if (t.r) t.msg.part = partAt(t.r, hit.x, hit.y, hit.z);
       net.send(t.msg);
       if (presenting) { sfx.swipe(); haptic(0.8, 120); }
     }
@@ -1218,14 +1255,15 @@ function updateHud(now) {
         const vr = renderer.xr.isPresenting;
         lines.push(`Time ${fmt(left)}    Hiders left: ${game.hiders}`);
         if (me.role === 'monster') {
-          if (!wallet.gear.has('radar')) lines.push('Catch them by hand!');
+          if (!wallet.gear.has('radar')) lines.push('Grab their heads! (arms + legs just come off)');
           else if (!wallet.uses.radar) lines.push('Radar used - catch them by hand!');
           else if (now < game.radarAt) lines.push(`Radar charging... ${secs(game.radarAt - now)}s`);
           else lines.push(`Radar ready (1 use): ${vr ? 'X' : 'R'}`);
         } else if (me.role === 'hider') {
           if (now < myStealthUntil) { title = `STEALTH ${((myStealthUntil - now) / 1000).toFixed(1)}s - MOVE!`; color = '#8fd8ff'; }
           else if (now < myCloakUntil) { title = `CLOAKED ${((myCloakUntil - now) / 1000).toFixed(1)}s`; color = '#c9a0ff'; }
-          lines.push(game.bonusAt ? `Stay hidden ${fmt(game.bonusAt - now)} more: +100` : 'Stay hidden!');
+          if (me.limbs !== 15) lines.push('Missing: ' + Object.keys(LIMB_BIT).filter((k) => !(me.limbs & LIMB_BIT[k])).map((k) => LIMB_NAME[k]).join(', ') + ' (back next round)');
+          else lines.push(game.bonusAt ? `Stay hidden ${fmt(game.bonusAt - now)} more: +100` : 'Stay hidden!');
         } else lines.push('Caught - watching until the next round');
         if (now < myFrozenUntil) { title = `FROZEN ${((myFrozenUntil - now) / 1000).toFixed(1)}s`; color = '#9fe6ff'; }
         else if (now < myBlindUntil) { title = 'BLINDED!'; color = '#ffffff'; }
@@ -1373,7 +1411,7 @@ const preview = {
   cam: qs.has('cam') ? qs.get('cam').split(',').map(Number) : null,
 };
 
-if (qs.has('debug')) window.__hp = { menu, menuClick, toggleMenu, vote, loadMap, get world() { return world; }, get look() { return look; }, get myVote() { return myVote; }, voice, roleItems, radar, st: () => ({ myFrozenUntil, myBlindUntil, myCloakUntil, flashOn, now: performance.now() }), shop, wallet, useItem, shopClick, fx, items, grabOrDrop, grabTarget, teleport, me, rig, camera, head, renderer, game, useRadar, scoreboard, body, keys, remotes, toggleFlash: (on) => { flashOn = on; } };
+if (qs.has('debug')) window.__hp = { partAt, tag: (id, part) => net.send({ t: 'tag', id, part }), fxCount: () => fx.live.length, get limbs() { return me.limbs; }, menu, menuClick, toggleMenu, vote, loadMap, get world() { return world; }, get look() { return look; }, get myVote() { return myVote; }, voice, roleItems, radar, st: () => ({ myFrozenUntil, myBlindUntil, myCloakUntil, flashOn, now: performance.now() }), shop, wallet, useItem, shopClick, fx, items, grabOrDrop, grabTarget, teleport, me, rig, camera, head, renderer, game, useRadar, scoreboard, body, keys, remotes, toggleFlash: (on) => { flashOn = on; } };
 
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
