@@ -7,6 +7,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { WebSocketServer } = require('ws');
+const Escape = require('./escape.js');
 
 const PORT = Number(process.env.PORT) || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -63,6 +64,11 @@ const TICK_MS = 1000 / 15;
 // public/js/maps/meta.mjs. Loaded at startup (see the bottom of this file).
 let MAPS = {}, LOBBY = 'hub', VOTABLE = [];
 const mapOf = (room) => MAPS[room.map] || MAPS[LOBBY];
+// Escape mode (The Backrooms): everyone vs server-run monsters. See escape.js.
+const isEscape = (room) => mapOf(room).mode === 'escape';
+const ESC = Escape.ESC;
+if (FAST) ESC.HEADSTART = 3;
+ESC.TIME = Number(process.env.ESC_SECS) || (FAST ? 40 : ESC.TIME);
 // Customisation: face colour (inside the paint image), hat and accessory (sent as numbers).
 const LOOK_MAX = { skin: 8, hat: 8, extra: 5 };
 // Limbs a hider still has (bits): 1 left arm, 2 right arm, 4 left leg, 8 right leg.
@@ -174,7 +180,8 @@ function resetItems(room, send = true) {
 // Switch the room to another map: new pick-up props (fresh ids so clients rebuild them).
 function setMap(room, id, send = true) {
   room.map = MAPS[id] ? id : LOBBY;
-  room.items = mapOf(room).items.map(([type, x, z, yaw]) => ({ id: ++room.itemSeq, type, sx: x, sz: z, syaw: yaw }));
+  if (isEscape(room)) Escape.newLayout(room); else room.esc = null;
+  room.items =mapOf(room).items.map(([type, x, z, yaw]) => ({ id: ++room.itemSeq, type, sx: x, sz: z, syaw: yaw }));
   resetItems(room, send);
 }
 // Most votes wins (ties: random among the leaders; nobody voted: random map).
@@ -222,7 +229,7 @@ const canShop = (room) => room.phase === 'shop' || room.phase === 'lobby' || roo
 
 // ---------------------------------------------------------------- coins + gear
 // Outside a round (lobby, countdown, scoreboard) the basics are free to try out.
-const hasGear = (p, id) => !inRound(p.room) || p.gear.has(id);
+const hasGear = (p, id) => !inRound(p.room) || p.gear.has(id) || (id === 'flash' && isEscape(p.room)); // flashlights are free in the Backrooms
 function wallet(p, extra) {
   send(p.ws, { t: 'wallet', coins: p.coins, gear: [...p.gear], uses: p.uses, ready: p.ready, ...extra });
 }
@@ -264,6 +271,7 @@ function broadcastGame(room) {
     target: CFG.WIN_SCORE,
     map: room.map,
     votes: room.map === LOBBY ? voteCounts(room) : null,
+    esc: isEscape(room) ? Escape.state(room) : undefined, // the Backrooms: maze seed, keys found, tripped wires, who got out
     // [id, name, role, score, ready in the shop, map voted for, limbs left]
     players: [...room.players.values()].map((p) => [p.id, p.name, p.role, p.score, p.ready ? 1 : 0, room.votes.get(p.id) || '', p.limbs]),
   });
@@ -271,7 +279,9 @@ function broadcastGame(room) {
 
 function spawnPlayer(p, kind) {
   const S = mapOf(p.room).spawns;
-  if (kind === 'monster') {
+  if (p.room.esc) {
+    send(p.ws, { t: 'spawn', ...Escape.spawnPoint(p.room) });
+  } else if (kind === 'monster') {
     send(p.ws, { t: 'spawn', ...S.monster });
   } else {
     const a = Math.random() * Math.PI * 2;
@@ -293,10 +303,13 @@ function pickMonster(room) {
 function startRound(room) {
   const list = [...room.players.values()];
   room.round = (room.round || 0) + 1;
-  const monster = pickMonster(room);
-  monster.monsterRound = room.round;
+  const escape = isEscape(room);
+  // Escape mode: no player monster (the server runs it), and a fresh maze every round
+  const monster = escape ? null : pickMonster(room);
+  if (monster) monster.monsterRound = room.round;
   room.winner = null;
   resetItems(room);
+  if (escape) { Escape.startRound(room, api); broadcastGame(room); } // clients build the new maze before they're moved into it
   for (const p of list) {
     p.role = p === monster ? 'monster' : 'hider';
     p.roundPts = 0;
@@ -319,10 +332,15 @@ function startRound(room) {
   }
   setPhase(room, 'shop', CFG.SHOP);
   for (const p of list) wallet(p);
-  broadcast(room, { t: 'event', kind: 'shop', msg: `${monster.name} is the MONSTER! Shop is open` });
+  broadcast(room, { t: 'event', kind: 'shop', msg: escape ? 'Escape the Backrooms! Shop is open (flashlights are free here)' : `${monster.name} is the MONSTER! Shop is open` });
 }
 
 function startHide(room) {
+  if (isEscape(room)) {
+    setPhase(room, 'hide', ESC.HEADSTART);
+    broadcast(room, { t: 'event', kind: 'start', msg: 'Find the RED key. Something down here is waking up...' });
+    return;
+  }
   setPhase(room, 'hide', CFG.HIDE);
   broadcast(room, { t: 'event', kind: 'start', msg: 'Hide! The monster is released soon' });
 }
@@ -345,19 +363,27 @@ function checkMatch(room) {
 }
 
 function endRound(room, winner, msg, matchWinner = null) {
+  const escape = isEscape(room);
   room.winner = winner;
-  room.matchOver = !!matchWinner;
+  room.matchOver = !!matchWinner || escape; // an escape attempt is one round, then back to the lobby
   setPhase(room, 'end', CFG.END);
   for (const p of room.players.values()) if (p.playedRound === room.round) coin(p, CFG.COIN_PLAY, 'for playing');
   const rows = [...room.players.values()]
     .sort((a, b) => b.score - a.score || b.roundPts - a.roundPts)
-    .map((p) => [p.id, p.name, p.score, p.roundPts, p.role, p.playedRound === room.round ? p.roundCoins : 0]);
-  broadcast(room, { t: 'scores', rows, winner, msg, target: CFG.WIN_SCORE, match: matchWinner ? [matchWinner.id, matchWinner.name] : null });
+    .map((p) => [p.id, p.name, p.score, p.roundPts, p.role, p.playedRound === room.round ? p.roundCoins : 0,
+      !escape || p.playedRound !== room.round ? '' : p.escaped ? 'escaped' : 'caught']);
+  let title = null;
+  if (escape) {
+    const n = room.esc.out.length;
+    title = n ? `${n} ESCAPED!` : 'NOBODY ESCAPED';
+  }
+  broadcast(room, { t: 'scores', rows, winner, msg, title, target: CFG.WIN_SCORE, match: matchWinner ? [matchWinner.id, matchWinner.name] : null });
   broadcast(room, { t: 'event', kind: 'end', msg: matchWinner ? `${matchWinner.name} WINS THE MATCH!` : msg });
 }
 
 // Returns true if the round ended.
 function checkEnd(room) {
+  if (isEscape(room)) return Escape.checkEnd(room, api);
   let hiders = 0, monsters = 0;
   for (const p of room.players.values()) {
     if (p.role === 'hider') hiders++;
@@ -404,7 +430,13 @@ function updateRoom(room) {
     }
     case 'hide':
       if (checkEnd(room)) break;
-      if (left <= 0) {
+      if (left <= 0 && isEscape(room)) {
+        Escape.startHunt(room);
+        setPhase(room, 'hunt', ESC.TIME);
+        room.nextBonus = Infinity;
+        room.nextCoin = now() + CFG.COIN_EVERY * 1000;
+        broadcast(room, { t: 'event', kind: 'hunt', msg: `It's awake. ${room.esc.npcs.length > 1 ? `${room.esc.npcs.length} of them.` : 'Keep moving.'}` });
+      } else if (left <= 0) {
         setPhase(room, 'hunt', CFG.HUNT);
         room.nextBonus = now() + CFG.BONUS_EVERY * 1000;
         room.radarAt = now() + CFG.RADAR_DELAY * 1000;
@@ -417,7 +449,11 @@ function updateRoom(room) {
       if (checkEnd(room)) break;
       if (now() >= room.nextCoin) {
         room.nextCoin += CFG.COIN_EVERY * 1000;
-        for (const p of room.players.values()) if (p.role === 'hider') coin(p, CFG.COIN_TICK, 'still hidden');
+        for (const p of room.players.values()) if (p.role === 'hider') coin(p, CFG.COIN_TICK, room.esc ? 'still alive' : 'still hidden');
+      }
+      if (room.esc) {
+        if (left <= 0) Escape.timeUp(room, api);
+        break;
       }
       if (now() >= room.nextBonus) {
         const free = [...room.players.values()].filter((p) => p.role === 'hider');
@@ -456,9 +492,16 @@ function updateRoom(room) {
   }
 }
 
+// What escape.js may call back into.
+const api = {
+  LIMBS, LIMB_NAME, broadcast, broadcastGame, send, dropHeld, award, coin,
+  endRound: (room, winner, msg) => endRound(room, winner, msg),
+};
+
 function tick() {
   for (const room of rooms.values()) {
     updateRoom(room);
+    if (room.esc && rooms.get(room.name) === room) Escape.tick(room, api, TICK_MS / 1000);
     const ps = [];
     for (const p of room.players.values()) {
       // [id, head xyz, yaw, left hand xyz, right hand xyz, flashlight on, flashlight dir xyz, feet height]
@@ -466,7 +509,9 @@ function tick() {
         r2(p.l[0]), r2(p.l[1]), r2(p.l[2]), r2(p.r[0]), r2(p.r[1]), r2(p.r[2]),
         p.flash ? 1 : 0, r2(p.fd[0]), r2(p.fd[1]), r2(p.fd[2]), r2(p.g)]);
     }
-    if (ps.length) broadcast(room, { t: 'snap', ps });
+    // npc: the Backrooms monsters [x, z, yaw, state, speed]
+    const npc = room.esc && room.phase === 'hunt' ? Escape.npcSnap(room) : undefined;
+    if (ps.length) broadcast(room, { t: 'snap', ps, npc });
     if (now() - room.lastGameSend > 1000) broadcastGame(room);
   }
 }
@@ -509,7 +554,7 @@ function join(ws, m) {
   };
   if (bank.has(p.token)) p.coins = bank.get(p.token);
   room.players.set(p.id, p);
-  send(ws, { t: 'welcome', id: p.id, room: room.name, cfg: CFG, shop: SHOP_ITEMS, map: room.map });
+  send(ws, { t: 'welcome', id: p.id, room: room.name, cfg: CFG, shop: SHOP_ITEMS, map: room.map, seed: room.esc ? room.esc.seed : undefined });
   wallet(p);
   for (const o of room.players.values()) {
     if (o === p) continue;
@@ -611,6 +656,10 @@ function handle(p, m) {
       send(target.ws, { t: 'rtc', from: p.id, data: m.data });
       break;
     }
+    // ---- the Backrooms: a trap went off (damp carpet, tripwire, hole in the floor, fake exit)
+    case 'trap':
+      if (typeof m.kind === 'string') Escape.trap(room, p, m, api);
+      break;
     // ---- lobby: map vote + customisation
     case 'vote': {
       if (room.map !== LOBBY || (room.phase !== 'lobby' && room.phase !== 'countdown')) break;
@@ -664,6 +713,13 @@ function handle(p, m) {
         p.uses.cloak = 0;
         p.cloakUntil = now() + CFG.CLOAK_MS;
         broadcast(room, { t: 'fx', kind: 'cloak', id: p.id, ms: CFG.CLOAK_MS });
+      } else if (m.item === 'freeze' && p.role === 'hider' && room.esc && Number.isInteger(m.id) && m.id < 0) {
+        // the Backrooms: freeze a Stalker (ids -1, -2, ...)
+        p.uses.freeze = 0;
+        const hit = Escape.freezeNpc(room, -m.id - 1, p.pos, CFG.FREEZE_RANGE, CFG.FREEZE_MS) ? m.id : 0;
+        const to = isVec(m.to) ? m.to.map(r2) : p.pos;
+        broadcast(room, { t: 'fx', kind: 'zap', from: p.id, to, hit, ms: CFG.FREEZE_MS });
+        if (hit) broadcast(room, { t: 'event', kind: 'frozen', id: hit, msg: `${p.name} froze the Stalker! Run!` });
       } else if (m.item === 'freeze' && (p.role === 'hider' || p.role === 'monster')) {
         p.uses.freeze = 0;
         const target = room.players.get(m.id);
@@ -692,8 +748,9 @@ function handle(p, m) {
               ids.push(o.id);
             }
           }
+          const npcs = Escape.blindNpcs(room, x, z, CFG.BLIND_RADIUS, CFG.BLIND_MS);
           broadcast(room, { t: 'fx', kind: 'bang', x, z, ids, ms: CFG.BLIND_MS });
-          if (ids.length) broadcast(room, { t: 'event', kind: 'blinded', msg: 'The monster is BLINDED - run!' });
+          if (ids.length || npcs) broadcast(room, { t: 'event', kind: 'blinded', msg: `The ${npcs ? 'Stalker' : 'monster'} is BLINDED - run!` });
         }, CFG.GRENADE_FUSE);
       } else break;
       wallet(p);
@@ -788,8 +845,9 @@ setInterval(() => {
   }
 }, 10000);
 
-import('./public/js/maps/meta.mjs').then((meta) => {
+Promise.all([import('./public/js/maps/meta.mjs'), import('./public/js/maps/backrooms-gen.mjs')]).then(([meta, gen]) => {
   ({ MAPS, LOBBY, VOTABLE } = meta);
+  Escape.setGen(gen);
   server.listen(PORT, () => {
     console.log(`Hide & Paint server running on http://localhost:${PORT}${FAST ? '  (FAST test timers)' : ''}`);
   });

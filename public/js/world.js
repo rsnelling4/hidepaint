@@ -13,6 +13,7 @@ import { MAPS } from './maps/meta.mjs';
 import { buildHub } from './maps/hub.js';
 import { buildJungle } from './maps/jungle.js';
 import { buildSnow } from './maps/snow.js';
+import { buildBackrooms } from './maps/backrooms.js';
 
 export { COLORS };
 const FARM_HALF = 46;
@@ -22,18 +23,20 @@ const SPAWNS = MAPS.farm.spawns;
 
 // Build a map by id ('hub', 'farm', 'jungle', 'snow'). Everything it adds lives
 // in one group so the map can be swapped without reloading the page.
-const BUILDERS = { hub: buildHub, farm: buildFarm, jungle: buildJungle, snow: buildSnow };
-export function buildWorld(scene, id = 'hub') {
+const BUILDERS = { hub: buildHub, farm: buildFarm, jungle: buildJungle, snow: buildSnow, backrooms: buildBackrooms };
+// opts.seed: the Backrooms maze is generated from a seed the server picks each round
+export function buildWorld(scene, id = 'hub', opts = {}) {
   if (!BUILDERS[id]) id = 'hub';
   const holder = new THREE.Group();
   holder.name = 'map:' + id;
   scene.add(holder);
-  const w = BUILDERS[id](scene, holder);
+  const w = BUILDERS[id](scene, holder, opts);
   w.id = id;
   w.half = w.half || FARM_HALF;
   MAP_HALF = w.half;
   registerZones(w.darkZones);
   w.dispose = () => {
+    if (w.onDispose) w.onDispose();
     scene.remove(holder);
     holder.traverse((o) => { if (o.geometry) o.geometry.dispose(); });
   };
@@ -1598,7 +1601,7 @@ export function ceilingAt(x, z, ceilings) {
 // Things you're above (feetY near or over their top) don't block you.
 export function resolveCollision(p, radius, colliders, feetY = 0, headH = 1.6) {
   for (const c of colliders) {
-    if (c.platform || (c.top != null && feetY >= c.top - STEP)) continue;
+    if (c.off || c.platform || (c.top != null && feetY >= c.top - STEP)) continue; // off: an open door
     if (c.crawl && headH <= c.crawl) continue; // crouched: you fit through
     if (c.type === 'circle') {
       const dx = p.x - c.x, dz = p.z - c.z;

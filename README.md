@@ -130,9 +130,46 @@ Each body part (body, head, ears, arms, legs, tail) has its own area of the pain
 | **Sunset Farm** | 92 x 92 m | barn, cornfield, hedge maze, watchtower, orchard, sunflowers, the Echo Cave | barn, shed, Dark Hollow, cave |
 | **Jungle Ruins** | 64 x 64 m | stepped temple pyramid (stairs or climb), golden idol, treehouses + rope bridge, river, explorer camp, broken ruins | temple hall, cave behind the waterfall, bamboo thicket |
 | **Frosty Village** | 60 x 60 m | market stalls, lodge with bunk beds, cabins, igloo, frozen pond + fishing hut, sledding hill, lookout tower, snowmen, falling snow | lodge, cabin, igloo, pine woods |
+| **The Backrooms** (Escape mode) | 112 x 112 m | a new maze every round: endless yellow rooms, pillar halls, humming lights, 3 locked doors, traps | one "lights out" area per zone |
 | *Monkey Lobby* | 30 x 30 m | vote pads with live vote signs, a climbable tree, props to try out | - |
 
 The farm is described below. Map rules (spawns, pick-up props, size) are in `public/js/maps/meta.mjs`, which the server and the browser both read.
+
+## Escape mode: The Backrooms
+Vote for **The Backrooms** and everyone plays together against the **Stalker**, a monster run by the server. Nobody is the monster.
+- **Goal:** find 3 keys, unlock 3 doors, and get out through the EXIT. The maze is split into four sealed zones:
+  - **Zone 1** (where you start) hides the **red key**. It opens the red door to zone 2.
+  - **Zone 2** has the **blue key**, for the blue door to zone 3.
+  - **Zone 3** has the **green key**, for the green door to the last zone.
+  - The real **EXIT** is in the last zone, on an outside wall. It opens (a white light) once all 3 keys are found.
+  - Keys are shared: when anyone picks one up, its door unlocks for everybody.
+  - Keys glow and **chime**, so listen for them.
+- **Time:** 20 s head start, then 12 minutes. Anyone still inside when time runs out is lost forever.
+- **The maze:** 28 x 28 rooms (4 m each), with loops and open pillar halls. It's generated from a seed: **a new layout every round**.
+- **The Stalker:** a tall horned thing. It wanders, drifting towards where you are more and more as time passes.
+  - **Sight:** it sees about 19 m in the light, but only 6 m in the dark. If your flashlight is on, it can see you from 26 m.
+  - **Hearing:** walking near it, sprinting, damp carpet and alarms all give you away.
+  - **Losing it:** it chases until it loses sight of you, then searches where you were heading.
+  - **Speed:** its chase is only a little faster than your walk, but up close it lunges. It gets a bit faster with every key you find.
+  - **Caught 1st time:** it rips off an **arm**. **2nd time:** a **leg** (you're slower). **3rd time:** your **head**, and you're out.
+    After each grab it stops for 3 s with the limb, and you can't be grabbed for 3.5 s. Run.
+  - **How many:** one Stalker for 1-4 players, two for 5-8, three for 9 or more.
+- **Traps:**
+  - **Damp carpet** (dark patches): slows you down and squelches, and it can hear that.
+  - **Tripwires** (thin red line at ankle height): the bell rings and brings it running. **Jump over them.**
+  - **Holes in the floor:** fall through and wake up somewhere else in the same zone.
+  - **Lights-out areas:** pitch dark. Use your flashlight, which is free here.
+  - **Fake EXIT doors:** a door painted on the wall. Touching one makes a noise.
+- **Gear from the shop works on it:**
+  - **Blind grenade:** stuns it.
+  - **Freeze gun:** freezes it for 3 s.
+  - **Cloak:** it can't see or grab you.
+  - **Speed boots:** outrun it.
+- **Scoring:** +100 for finding a key, +300 for escaping, plus coins. An escape attempt is a single round, then everyone goes back to the lobby.
+- **Code:**
+  - `public/js/maps/backrooms-gen.mjs`: the maze generator, shared by the server and the browser.
+  - `escape.js`: the server side (Stalker AI, keys, doors, traps). Speeds and ranges are in `ESC` at its top.
+  - `public/js/maps/backrooms.js` and `public/js/escape.js`: the browser side.
 
 ## The world (Sunset Farm)
 A farm that slowly turns from golden afternoon to dusk over the 5-minute hunt: lamps light up, fireflies come out and the birdsong turns into crickets.
@@ -206,6 +243,10 @@ public/js/maps/kit.js    building blocks for the newer maps (batching, buildings
 public/js/maps/hub.js    the Monkey Lobby (vote pads)
 public/js/maps/jungle.js Jungle Ruins
 public/js/maps/snow.js   Frosty Village
+public/js/maps/backrooms-gen.mjs  the Backrooms maze generator (seeded; shared with the server)
+public/js/maps/backrooms.js       the Backrooms geometry (walls, lights, doors, keys, traps)
+public/js/escape.js  Escape mode in the browser: Stalkers, traps, key chimes, HUD text
+escape.js            Escape mode on the server: Stalker AI, keys, doors, traps, escapes
 public/js/lobby.js   lobby menu: map vote, shop, monkey customisation
 public/js/props.js   shared colours, surface-detail shader + textures, organic-shape helper, prop models
 public/js/items.js   pick-up props: disguises, leafy branch, decoy

@@ -377,10 +377,10 @@ export class Scoreboard {
     } else {
       ctx.fillStyle = m.winner === 'monster' ? '#ff5a4a' : '#7dff8a';
       ctx.font = 'bold 58px system-ui, sans-serif';
-      ctx.fillText(m.winner === 'monster' ? 'THE MONSTER WINS THE ROUND' : 'THE HIDERS WIN THE ROUND', W / 2, 80);
+      ctx.fillText(m.title || (m.winner === 'monster' ? 'THE MONSTER WINS THE ROUND' : 'THE HIDERS WIN THE ROUND'), W / 2, 80);
       ctx.fillStyle = '#ccd';
       ctx.font = '30px system-ui, sans-serif';
-      ctx.fillText(`${m.msg}   ·   First to ${m.target} wins`, W / 2, 126);
+      ctx.fillText(m.title ? `${m.msg}   ·   Back to the lobby next` : `${m.msg}   ·   First to ${m.target} wins`, W / 2, 126);
     }
     const rows = m.rows.slice(0, 12);
     const top = 160, rowH = Math.min(48, (canvas.height - top - 80) / Math.max(1, rows.length));
@@ -390,7 +390,7 @@ export class Scoreboard {
       ctx.textAlign = 'left'; ctx.fillStyle = '#ffd860'; ctx.font = 'bold 32px system-ui, sans-serif';
       ctx.fillText(`+${mine[5] || 0} coins this round  ·  you have ${coins}`, W / 2 - 270, canvas.height - 36);
     }
-    rows.forEach(([id, name, score, pts, role], i) => {
+    rows.forEach(([id, name, score, pts, role, , status], i) => {
       const y = top + i * rowH + rowH * 0.7;
       if (id === myId) {
         ctx.fillStyle = 'rgba(125, 255, 138, 0.12)';
@@ -400,8 +400,8 @@ export class Scoreboard {
       ctx.font = `bold ${Math.round(rowH * 0.62)}px system-ui, sans-serif`;
       ctx.fillStyle = i === 0 ? '#ffe14d' : '#9ab09e';
       ctx.fillText(`${i + 1}.`, 60, y);
-      ctx.fillStyle = role === 'monster' ? '#ff7a6a' : '#fff';
-      ctx.fillText(name + (role === 'monster' ? '  (monster)' : ''), 120, y);
+      ctx.fillStyle = role === 'monster' || status === 'caught' ? '#ff7a6a' : status === 'escaped' ? '#7dff8a' : '#fff';
+      ctx.fillText(name + (role === 'monster' ? '  (monster)' : status ? `  (${status})` : ''), 120, y);
       // progress bar to the target
       const bx = 560, bw = 260, bh = rowH * 0.32;
       ctx.fillStyle = 'rgba(255,255,255,0.12)';

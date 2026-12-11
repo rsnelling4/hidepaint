@@ -8,7 +8,9 @@ import { MAPS, VOTABLE } from './meta.mjs';
 
 const META = MAPS.hub;
 const DAY = { top: 0x5aa2e0, horizon: 0xf0e2c0, sun: 0xfff0d6, sunI: 1.8, hemi: 1.5, sunY: 0.6 };
-export const PADS = VOTABLE.map((id, i) => ({ id, x: (i - 1) * 6.5, z: 11 - Math.abs(i - 1) * 1.5, r: 1.3 }));
+// pads in a gentle arc along the north side, one per votable map
+const MID = (VOTABLE.length - 1) / 2, GAP = VOTABLE.length > 3 ? 5.4 : 6.5;
+export const PADS = VOTABLE.map((id, i) => ({ id, x: (i - MID) * GAP, z: 11 - Math.abs(i - MID) * 1.2, r: 1.3 }));
 
 export function buildHub(scene, holder) {
   const K = makeKit(scene, holder, { seed: 99, half: META.half, day: DAY, fog: [30, 140] });

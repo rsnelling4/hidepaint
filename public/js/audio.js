@@ -156,4 +156,66 @@ export class Sfx {
   cloak() { this.tone(600, 0.6, { vol: 0.12, slide: -450 }); }
   bang(x, y, z) { this.thud(x, y, z, { vol: 1, freq: 90, ref: 6 }); this.tone(3000, 0.6, { type: 'sawtooth', vol: 0.05, slide: -2600 }); }
   win() { [523, 659, 784, 1047].forEach((f, i) => this.tone(f, 0.3, { vol: 0.2, delay: i * 0.12 })); }
+
+  // ---- the Backrooms
+  // The fluorescent hum: mains drone + an electric buzz, on while you're down there.
+  hum(on) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    if (on && !this._hum) {
+      const g = ctx.createGain();
+      g.gain.value = 0.0001;
+      g.connect(this.master);
+      const o1 = ctx.createOscillator(); o1.type = 'sawtooth'; o1.frequency.value = 60;
+      const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 360;
+      const g1 = ctx.createGain(); g1.gain.value = 0.3;
+      const o2 = ctx.createOscillator(); o2.type = 'sine'; o2.frequency.value = 120;
+      const g2 = ctx.createGain(); g2.gain.value = 0.3;
+      const n = ctx.createBufferSource(); n.buffer = this.noiseBuffer(); n.loop = true;
+      const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 3400; bp.Q.value = 5;
+      const g3 = ctx.createGain(); g3.gain.value = 0.12;
+      o1.connect(lp).connect(g1).connect(g);
+      o2.connect(g2).connect(g);
+      n.connect(bp).connect(g3).connect(g);
+      o1.start(); o2.start(); n.start();
+      g.gain.setTargetAtTime(0.1, ctx.currentTime, 0.6);
+      this._hum = { g, nodes: [o1, o2, n] };
+    } else if (!on && this._hum) {
+      const h = this._hum;
+      this._hum = null;
+      h.g.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.2);
+      setTimeout(() => h.nodes.forEach((x) => { try { x.stop(); } catch { /* ignore */ } }), 1500);
+    }
+  }
+  humLevel(v) { if (this._hum) this._hum.g.gain.setTargetAtTime(0.1 * v, this.ctx.currentTime, 0.03); }
+  chime(x, y, z, f) { // a key, calling out
+    if (!this.ctx) return;
+    const out = this.panner(x, y, z, 2.5);
+    this.tone(f, 0.6, { vol: 0.22, out });
+    this.tone(f * 1.5, 0.7, { vol: 0.1, delay: 0.14, out });
+  }
+  alarm(x, y, z) { // tripwire bell
+    if (!this.ctx) return;
+    const out = this.panner(x, y, z, 6);
+    for (let i = 0; i < 16; i++) this.tone(i % 2 ? 1180 : 1520, 0.13, { type: 'square', vol: 0.2, delay: i * 0.15, out });
+  }
+  screech(x, y, z) { // it has seen you
+    if (!this.ctx) return;
+    const out = this.panner(x, y, z, 6);
+    this.tone(980, 0.9, { type: 'sawtooth', vol: 0.32, slide: -560, out });
+    this.tone(1420, 0.8, { type: 'square', vol: 0.1, slide: -800, delay: 0.05, out });
+    this.tone(72, 1.1, { type: 'sawtooth', vol: 0.4, slide: -30, out });
+  }
+  squelch() { this.tone(170, 0.12, { type: 'triangle', vol: 0.12, slide: -80 }); this.tone(640, 0.07, { vol: 0.05, slide: -320, delay: 0.03 }); }
+  fall(x, y, z) {
+    if (!this.ctx) return;
+    const out = this.panner(x, y, z, 3);
+    this.tone(520, 1.1, { type: 'sawtooth', vol: 0.16, slide: -480, out });
+    this.tone(90, 1.2, { vol: 0.3, slide: -50, delay: 0.4, out });
+  }
+  unlock(x, y, z) { // a heavy door grinding open somewhere
+    if (!this.ctx) return;
+    this.thud(x, y, z, { vol: 1, freq: 240, ref: 6 });
+    this.tone(160, 1.2, { type: 'sawtooth', vol: 0.12, slide: -60, delay: 0.1, out: this.panner(x, y, z, 6) });
+  }
 }

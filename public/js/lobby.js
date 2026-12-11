@@ -130,28 +130,28 @@ export class LobbyMenu {
       ctx.fillText('back to the lobby to vote for the next map.', W / 2, top + 232);
       return;
     }
-    const rowH = 170;
+    const rowH = st.maps.length > 3 ? 128 : 170, f = rowH / 170; // 4 maps: shorter cards
     const total = Object.values(st.votes || {}).reduce((a, b) => a + b, 0);
     st.maps.forEach((m, i) => {
-      const y = top + 10 + i * (rowH + 14), mine = st.myVote === m.id, n = (st.votes && st.votes[m.id]) || 0;
+      const y = top + 10 + i * (rowH + 12), mine = st.myVote === m.id, n = (st.votes && st.votes[m.id]) || 0;
       button(30, y, W - 60, rowH, { vote: m.id }, (hv) => {
         ctx.fillStyle = mine ? 'rgba(125, 255, 138, 0.18)' : hv ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.05)';
         ctx.beginPath(); ctx.roundRect(30, y, W - 60, rowH, 22); ctx.fill();
         if (mine) { ctx.strokeStyle = '#7dff8a'; ctx.lineWidth = 4; ctx.stroke(); }
         ctx.fillStyle = m.color; ctx.beginPath(); ctx.roundRect(48, y + 18, 22, rowH - 36, 11); ctx.fill();
         ctx.textAlign = 'left';
-        ctx.fillStyle = '#fff'; ctx.font = 'bold 46px system-ui, sans-serif'; ctx.fillText(m.name, 96, y + 62);
-        ctx.fillStyle = '#aab'; ctx.font = '28px system-ui, sans-serif';
-        ctx.fillText(m.desc, 96, y + 104);
-        ctx.fillText(`${m.size} map`, 96, y + 142);
+        ctx.fillStyle = '#fff'; ctx.font = `bold ${Math.round(46 * f)}px system-ui, sans-serif`; ctx.fillText(m.name, 96, y + 62 * f);
+        ctx.fillStyle = '#aab'; ctx.font = `${Math.round(28 * Math.max(0.9, f))}px system-ui, sans-serif`;
+        ctx.fillText(m.desc, 96, y + 104 * f);
+        ctx.fillText(`${m.size} map`, 96, y + 142 * f);
         ctx.textAlign = 'right';
-        ctx.fillStyle = mine ? '#7dff8a' : '#ffe14d'; ctx.font = 'bold 64px system-ui, sans-serif';
-        ctx.fillText(String(n), W - 60, y + 80);
+        ctx.fillStyle = mine ? '#7dff8a' : '#ffe14d'; ctx.font = `bold ${Math.round(64 * f)}px system-ui, sans-serif`;
+        ctx.fillText(String(n), W - 60, y + 80 * f);
         ctx.font = (mine ? 'bold ' : '') + '26px system-ui, sans-serif';
-        ctx.fillText(mine ? 'YOUR VOTE' : total ? `vote${n === 1 ? '' : 's'}` : 'tap to vote', W - 60, y + 124);
+        ctx.fillText(mine ? 'YOUR VOTE' : total ? `vote${n === 1 ? '' : 's'}` : 'tap to vote', W - 60, y + 124 * f);
         // vote bar
-        ctx.fillStyle = 'rgba(255,255,255,0.1)'; ctx.fillRect(560, y + rowH - 34, 300, 10);
-        ctx.fillStyle = m.color; ctx.fillRect(560, y + rowH - 34, total ? 300 * n / total : 0, 10);
+        ctx.fillStyle = 'rgba(255,255,255,0.1)'; ctx.fillRect(660, y + rowH - 24, 240, 8);
+        ctx.fillStyle = m.color; ctx.fillRect(660, y + rowH - 24, total ? 240 * n / total : 0, 8);
       });
     });
     ctx.textAlign = 'center'; ctx.fillStyle = '#889'; ctx.font = '24px system-ui, sans-serif';

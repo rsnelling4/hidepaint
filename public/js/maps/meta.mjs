@@ -7,7 +7,9 @@
 // items: pick-up props [type, x, z, yaw]
 
 export const LOBBY = 'hub';
-export const VOTABLE = ['farm', 'jungle', 'snow'];
+export const VOTABLE = ['farm', 'jungle', 'snow', 'backrooms'];
+// mode 'escape': everyone works together against server-run monsters (see escape.js);
+// the maze itself is generated from a seed by maps/backrooms-gen.mjs.
 
 export const MAPS = {
   hub: {
@@ -68,5 +70,15 @@ export const MAPS = {
       ['branch', 4.6, 1.6, 0.5], ['branch', -4.6, -1.6, 2], ['branch', -1.6, 4.6, 1], ['branch', 1.6, -4.6, 4],
       ['decoy', 6.2, 0.5, 1.57], ['decoy', -6.2, -0.5, -1.57], ['decoy', 0.5, 6.4, 3.14],
     ],
+  },
+  backrooms: {
+    name: 'The Backrooms',
+    desc: 'ESCAPE MODE: all vs the Stalker. 3 keys, 3 doors, 1 exit',
+    size: 'Huge',
+    color: '#e0c84a',
+    mode: 'escape',
+    half: 56,
+    spawns: { monster: { x: 0, z: 0, yaw: 0 }, hider: { x: 0, z: 0, r0: 1, r1: 2 } }, // (the maze picks the start room)
+    items: [],
   },
 };

@@ -14,6 +14,7 @@ import { inDarkZone } from './lighting.js';
 import { Items, ITEM_INFO } from './items.js';
 import { Fx } from './fx.js';
 import { Voice } from './voice.js';
+import { EscapeClient } from './escape.js';
 
 const $ = (id) => document.getElementById(id);
 const UP = new THREE.Vector3(0, 1, 0);
@@ -45,14 +46,20 @@ window.addEventListener('resize', () => {
 
 // The map: the lobby hub until the server says otherwise. ?map=farm previews a map (before joining).
 const qsMap = new URLSearchParams(location.search).get('map');
-let world = buildWorld(scene, MAPS[qsMap] ? qsMap : LOBBY);
-function loadMap(id) {
-  if (!MAPS[id] || world.id === id) return;
+let world = buildWorld(scene, MAPS[qsMap] ? qsMap : LOBBY, { seed: Number(new URLSearchParams(location.search).get('seed')) || 1 });
+// seed: the Backrooms maze changes every round (the server picks the seed)
+function loadMap(id, seed) {
+  if (!MAPS[id]) return;
+  const escapeMap = MAPS[id].mode === 'escape';
+  if (world.id === id && (!escapeMap || !seed || world.seed === seed)) return;
+  if (escapeMap && !seed) return; // wait for the seed
   world.dispose();
-  world = buildWorld(scene, id);
+  world = buildWorld(scene, id, { seed });
   body.vy = 0; body.climb = null; body.mantle = null;
   if (id === LOBBY) autoMenu = true;
+  escape.setWorld(world);
 }
+const isEscape = () => !!(MAPS[world.id] && MAPS[world.id].mode === 'escape');
 const hud = new Hud(camera);
 const sfx = new Sfx();
 const torches = new Flashlights(scene);
@@ -61,6 +68,8 @@ const inventory = new Inventory(camera);
 const scoreboard = new Scoreboard(camera);
 const shop = new Shop(scene);
 const fx = new Fx(scene);
+const escape = new EscapeClient(scene, sfx, fx, { send: (m) => net.send(m), flash: (t, ms) => flashMsg(t, ms), haptic: (a, b) => haptic(a, b) });
+escape.setWorld(world);
 let flashOn = false;
 const flashPos = new THREE.Vector3(), flashDir = new THREE.Vector3(0, 0, -1);
 const net = new Net();
@@ -181,7 +190,7 @@ const SHORT = { flash: 'Flashlight', jump: 'Jump Boots', speed: 'Speed Boots', r
 const ACTIVE = ['radar', 'freeze', 'grenade', 'cloak']; // one-use items, in inventory order
 const inRound = () => game.phase === 'shop' || game.phase === 'hide' || game.phase === 'hunt';
 // Outside a round (lobby, countdown, scoreboard) the basics are free to try out.
-const hasGear = (id) => !inRound() || wallet.gear.has(id);
+const hasGear = (id) => !inRound() || wallet.gear.has(id) || (id === 'flash' && isEscape()); // flashlights are free in the Backrooms
 let myCloakUntil = 0, myFrozenUntil = 0, myBlindUntil = 0, blindMs = 4000;
 let selected = null; // VR: which one-use item the right trigger fires
 let token = '';
@@ -258,7 +267,7 @@ net.on('welcome', (m) => {
   if (m.shop) shopItems = m.shop;
   if (cfg.MAX_PLAYERS) game.max = cfg.MAX_PLAYERS;
   for (const id of [...remotes.keys()]) removeRemote(id);
-  if (m.map) loadMap(m.map);
+  if (m.map) loadMap(m.map, m.seed);
   flashMsg(`Joined room "${m.room}"`);
 });
 net.on('look', (m) => getRemote(m.id).avatar.setLook(m.look));
@@ -279,8 +288,9 @@ net.on('game', (m) => {
   game.hiders = 0;
   game.ready = 0;
   game.total = m.players.length;
-  if (m.map) { game.map = m.map; loadMap(m.map); }
+  if (m.map) { game.map = m.map; loadMap(m.map, m.esc && m.esc.seed); }
   game.votes = m.votes || {};
+  escape.sync(m.esc);
   const seen = new Set();
   for (const [id, name, role, score, ready, voted, limbs = 15] of m.players) {
     if (role === 'hider') game.hiders++;
@@ -355,7 +365,8 @@ net.on('fx', (m) => {
       fx.beam(from, _b);
       sfx.zap();
     }
-    if (m.hit === me.id) { myFrozenUntil = now + m.ms; sfx.freeze(); haptic(1, 300); flashMsg('FROZEN!', m.ms); }
+    if (m.hit < 0) escape.freeze(-m.hit - 1, m.ms); // a Stalker
+    else if (m.hit === me.id) { myFrozenUntil = now + m.ms; sfx.freeze(); haptic(1, 300); flashMsg('FROZEN!', m.ms); }
     else if (m.hit) { const r = remotes.get(m.hit); if (r) r.frozenUntil = now + m.ms; }
   } else if (m.kind === 'throw') {
     const from = headOf(m.from, _a);
@@ -368,7 +379,7 @@ net.on('fx', (m) => {
     const at = m.id === me.id ? head : r && r.has ? r.head : null;
     if (av && at) {
       const piece = av.detach(m.part);
-      const from = headOf(m.from, _a);
+      const from = m.fromPos ? _a.fromArray(m.fromPos) : headOf(m.from, _a);
       fx.fling(piece, from ? _b.copy(at).sub(from) : _b.set(0, 0, 0));
       sfx.rip(at.x, at.y - 0.5, at.z);
       if (m.part !== 'head') av.setLimbs(m.limbs);
@@ -379,6 +390,8 @@ net.on('fx', (m) => {
       const legs = legsLeft(), arms = (me.limbs & 1) + ((me.limbs >> 1) & 1);
       flashMsg(`The monster ripped off your ${LIMB_NAME[m.part]}! RUN! ${legs < 2 && m.part.startsWith('leg') ? '(slower now)' : arms === 0 ? '(no arms: no climbing or props)' : ''}`, 3500);
     }
+  } else if (m.kind === 'screech' || m.kind === 'growl' || m.kind === 'alarm' || m.kind === 'fall') {
+    escape.onFx(m);
   } else if (m.kind === 'bang') {
     fx.bang(_b.set(m.x, 1.2, m.z));
     sfx.bang(m.x, 1.2, m.z);
@@ -387,6 +400,7 @@ net.on('fx', (m) => {
 });
 
 net.on('snap', (m) => {
+  escape.snap(m.npc);
   for (const s of m.ps) {
     if (s[0] === me.id) continue;
     const r = getRemote(s[0]);
@@ -435,15 +449,24 @@ net.on('event', (m) => {
   if (m.kind === 'caught') {
     if (m.id === me.id) {
       sfx.caught(); haptic(1, 500);
-      flashMsg("The monster ripped your head off! You're a ghost until the next round.", 6000);
+      flashMsg(isEscape() ? "The Stalker got you. You're a ghost now - watch the others." : "The monster ripped your head off! You're a ghost until the next round.", 6000);
     } else sfx.swipe();
+  }
+  if (m.kind === 'key') {
+    sfx.bonus();
+    const d = world.doors && world.doors.find((q) => q.color === m.color);
+    if (d) sfx.unlock(d.x, 1.2, d.z);
+  }
+  if (m.kind === 'escaped') {
+    if (m.id === me.id) { sfx.win(); escape.onEscaped(); flashMsg('YOU ESCAPED THE BACKROOMS!', 6000); }
+    else sfx.bonus();
   }
   if (m.kind === 'decoy') sfx.drop();
   if (m.kind === 'radar') { sfx.distantPing(); haptic(0.6, 250); startStealth(m.stealth); }
   if (m.kind === 'bonus' && m.ids && m.ids.includes(me.id)) { sfx.bonus(); flashMsg(`+100! Still hidden (${game.myScore + 100} pts)`, 4000); }
 });
 
-net.on('spawn', (m) => teleport(m.x, m.z, m.yaw));
+net.on('spawn', (m) => { teleport(m.x, m.z, m.yaw); escape.onSpawn(m); });
 
 // ------------------------------------------------------------ movement helpers
 function snapTurn(angle) {
@@ -792,7 +815,7 @@ function updateLocal(dt) {
   updateSprint(dt, presenting, moving);
   if (moving) {
     const legPenalty = me.role === 'hider' ? [0.45, 0.72, 1][legsLeft()] : 1; // hopping on one leg / dragging yourself
-    const speed = (me.role === 'monster' ? SPEED.monster : SPEED.hider) * sprint.mult * (body.climb ? 0.5 : 1) * legPenalty;
+    const speed = (me.role === 'monster' ? SPEED.monster : SPEED.hider) * sprint.mult * (body.climb ? 0.5 : 1) * legPenalty * escape.speedMult();
     moveFwd.set(fwd.x, 0, fwd.z).normalize();
     moveRight.set(-moveFwd.z, 0, moveFwd.x);
     rig.position.addScaledVector(moveFwd, -inp.my * speed * dt);
@@ -800,6 +823,8 @@ function updateLocal(dt) {
   }
   if (!presenting) camera.position.y = keys.has('KeyC') || keys.has('ControlLeft') ? 0.95 : 1.6;
   updateBody(dt, presenting, caged, still);
+  const drop = escape.fallDepth(performance.now()); // falling through a hole in the Backrooms
+  if (drop > 0) { rig.position.y = -drop; rig.updateMatrixWorld(true); updateHead(); }
 
   // Hands
   let l = null, r = null;
@@ -971,8 +996,10 @@ function freezeTarget() {
   aimRay();
   const o = raycaster.ray.origin, d = raycaster.ray.direction;
   let best = null, bestD = 0.75;
-  for (const r of remotes.values()) {
-    if (!r.has || hiddenFromMe(r)) continue;
+  const cands = [...remotes.values()];
+  if (escape.active && me.role === 'hider') for (const t of escape.targets()) cands.push({ ...t, role: 'monster' });
+  for (const r of cands) {
+    if (!r.has || (r.id > 0 && hiddenFromMe(r))) continue;
     const opp = (me.role === 'monster' && r.role === 'hider') || (me.role === 'hider' && r.role === 'monster');
     if (!opp) continue;
     for (const y of [r.head.y - 0.1, (r.head.y + r.g) / 2, r.g + 0.3]) {
@@ -1242,6 +1269,13 @@ function updateHud(now) {
         lines.push(`${game.ready} ready`);
         break;
       case 'hide':
+        if (isEscape()) {
+          title = 'ESCAPE THE BACKROOMS'; color = '#f0d65a';
+          lines.push(`It wakes up in ${secs(left)}...`);
+          lines.push(escape.objective());
+          lines.push(escape.keyLine());
+          break;
+        }
         if (me.role === 'monster') {
           lines.push(`Blindfolded... released in ${secs(left)}`);
           lines.push(wallet.gear.size ? `Your gear: ${[...wallet.gear].map((g) => SHORT[g]).join(', ')}` : 'No gear this round - save up those coins');
@@ -1253,6 +1287,19 @@ function updateHud(now) {
         break;
       case 'hunt': {
         const vr = renderer.xr.isPresenting;
+        if (isEscape()) {
+          const st = escape.state || { out: [] };
+          title = me.role === 'hider' ? 'ESCAPE THE BACKROOMS' : st.out.includes(me.id) ? 'YOU ESCAPED!' : 'CAUGHT';
+          color = me.role === 'hider' ? '#f0d65a' : st.out.includes(me.id) ? '#7dff8a' : '#ff7a6a';
+          lines.push(`Time ${fmt(left)}   ·   ${game.hiders} inside   ·   ${st.out.length} escaped`);
+          if (me.role === 'hider') {
+            lines.push(escape.objective());
+            const lost = Object.keys(LIMB_BIT).filter((k) => !(me.limbs & LIMB_BIT[k]));
+            lines.push(lost.length ? `Missing: ${lost.map((k) => LIMB_NAME[k]).join(', ')} - ${lost.length >= 2 ? 'one more grab and it takes your HEAD' : 'next grab takes a leg'}` : escape.keyLine());
+          } else lines.push(st.out.includes(me.id) ? 'Watching the others - you can still talk to the ghosts' : 'You are a ghost - watching the others', escape.keyLine());
+          if (now < myFrozenUntil) { title = `FROZEN ${((myFrozenUntil - now) / 1000).toFixed(1)}s`; color = '#9fe6ff'; }
+          break;
+        }
         lines.push(`Time ${fmt(left)}    Hiders left: ${game.hiders}`);
         if (me.role === 'monster') {
           if (!wallet.gear.has('radar')) lines.push('Grab their heads! (arms + legs just come off)');
@@ -1278,13 +1325,18 @@ function updateHud(now) {
   }
   while (lines.length < 3) lines.push('');
   if (propHint) lines[3] = propHint;
+  else if (escape.hint) lines[3] = escape.hint;
   else if (body.climb) lines[3] = renderer.xr.isPresenting ? 'Climbing - pull with your hand' : 'Climbing - keep holding Space';
   else if (nearCrawl()) lines[3] = renderer.xr.isPresenting ? 'Low tunnel - crouch down to crawl through' : 'Low tunnel - hold C to crawl through';
   else if (me.id && inDarkZone(head.x, head.z) && !flashOn) lines[3] = `It's dark here - flashlight: ${renderer.xr.isPresenting ? 'left trigger' : 'F'}`;
   hud.set(title, color, lines, now < flash.until ? flash.text : '');
   hud.mesh.visible = !scoreboard.mesh.visible && !shop.open && !menu.open; // the panels show their own messages
-  // Full-view tints: blindfold (monster while hiders hide), grenade flash, freeze-gun ice
+  // Full-view tints: blindfold (monster while hiders hide), grenade flash, freeze-gun ice,
+  // falling through the floor (black) / escaping (white) in the Backrooms
+  const ev = escape.veil(now);
   if (me.role === 'monster' && game.phase === 'hide') hud.setVeil(0x000000, 1);
+  else if (ev > 0.01) hud.setVeil(0x000000, ev);
+  else if (ev < -0.01) hud.setVeil(0xffffff, -ev);
   else if (now < myBlindUntil) hud.setVeil(0xffffff, Math.min(1, ((myBlindUntil - now) / blindMs) * 1.6)); // fades in the last part
   else if (now < myFrozenUntil) hud.setVeil(0x6fc8ff, 0.3);
   else hud.setVeil(null, 0);
@@ -1323,7 +1375,8 @@ function updateAudio(now, dt) {
   sfx.setListener(head, fwd);
   voice.update(voiceInfo);
   for (const r of remotes.values()) r.bubble.visible = voice.speaking(r.id);
-  sfx.ambient(now, dusk);
+  sfx.hum(escape.active);
+  if (!escape.active) sfx.ambient(now, dusk);
 
   // Footsteps you can hear from the direction they come from
   for (const r of remotes.values()) {
@@ -1348,7 +1401,7 @@ function updateAudio(now, dt) {
   if (myStepDist > 1.1) { myStepDist = 0; sfx.step(); }
 
   if (me.role !== 'hider' || game.phase !== 'hunt') return;
-  let d = Infinity;
+  let d = escape.active ? escape.nearest(head) : Infinity;
   for (const r of remotes.values()) {
     if (r.role === 'monster' && r.has) d = Math.min(d, Math.hypot(r.head.x - head.x, r.head.z - head.z));
   }
@@ -1396,6 +1449,8 @@ function updateGear(now) {
   const mic = !voice.track ? 'off' : voice.muted ? 'muted' : 'on';
   inventory.set(rows, joined && !!me.id && !scoreboard.mesh.visible && !shop.open && !menu.open, wallet.coins, mic, vr ? '' : '(M)');
 }
+const escPrev = new THREE.Vector3();
+function escMoved(h) { const d = Math.hypot(h.x - escPrev.x, h.z - escPrev.z); escPrev.copy(h); return d > 3 ? 0 : d; }
 let lastSend = 0;
 const r3 = (v) => [Math.round(v.x * 1000) / 1000, Math.round(v.y * 1000) / 1000, Math.round(v.z * 1000) / 1000];
 function sendState(now) {
@@ -1411,7 +1466,7 @@ const preview = {
   cam: qs.has('cam') ? qs.get('cam').split(',').map(Number) : null,
 };
 
-if (qs.has('debug')) window.__hp = { partAt, tag: (id, part) => net.send({ t: 'tag', id, part }), fxCount: () => fx.live.length, get limbs() { return me.limbs; }, menu, menuClick, toggleMenu, vote, loadMap, get world() { return world; }, get look() { return look; }, get myVote() { return myVote; }, voice, roleItems, radar, st: () => ({ myFrozenUntil, myBlindUntil, myCloakUntil, flashOn, now: performance.now() }), shop, wallet, useItem, shopClick, fx, items, grabOrDrop, grabTarget, teleport, me, rig, camera, head, renderer, game, useRadar, scoreboard, body, keys, remotes, toggleFlash: (on) => { flashOn = on; } };
+if (qs.has('debug')) window.__hp = { escape, partAt, tag: (id, part) => net.send({ t: 'tag', id, part }), fxCount: () => fx.live.length, get limbs() { return me.limbs; }, menu, menuClick, toggleMenu, vote, loadMap, get world() { return world; }, get look() { return look; }, get myVote() { return myVote; }, voice, roleItems, radar, st: () => ({ myFrozenUntil, myBlindUntil, myCloakUntil, flashOn, now: performance.now() }), shop, wallet, useItem, shopClick, fx, items, grabOrDrop, grabTarget, teleport, me, rig, camera, head, renderer, game, useRadar, scoreboard, body, keys, remotes, toggleFlash: (on) => { flashOn = on; } };
 
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
@@ -1432,6 +1487,7 @@ renderer.setAnimationLoop(() => {
   if (preview.dusk != null) dusk = preview.dusk;
   if (preview.cam && !me.id) { rig.position.set(preview.cam[0], 0, preview.cam[1]); rig.rotation.y = preview.cam[2]; camera.rotation.x = preview.cam[3] || 0; }
   world.update(now / 1000, head, dusk);
+  escape.update(dt, now, { head, feet: rig.position.y, phase: game.phase, role: me.role, myId: me.id, moved: escMoved(head) });
   updateGear(now);
   fx.update(now);
   updateHud(now);
