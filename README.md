@@ -82,6 +82,18 @@ The cave layout is a small text grid (CAVE.map in public/js/world.js), so it's e
 The **barn**, the **shed**, the **Echo Cave** (far south) and the **Dark Hollow** (the dense grove in the north-west corner) are dark inside.
 A painted hider there is very hard to spot unless the monster brings a flashlight.
 
+## Voice chat
+Tap **Turn on voice chat** on the start screen (before **Enter VR**) and allow the microphone. After the first time it switches on by itself.
+- **Lobby, shop and scoreboard:** everyone in the room hears everyone.
+- **During the round:** proximity voice. You hear players near you, from the direction they are (fades out between 15 m and 30 m).
+  So whispering to a friend in a bush is fine, but the monster can hear you if it's close!
+- **Caught players (ghosts)** can only be heard by other ghosts, so they can't give hiders away.
+- A speech bubble shows over whoever is talking. Your mic state is shown in the inventory panel.
+- Mute: **hold the left stick click** for a second (VR) or press **M** (desktop).
+
+Voice goes directly between players (WebRTC, peer to peer); the server only introduces them. Players on very strict networks
+(some school/work networks, some mobile hotspots) may not connect. Fixing that needs a TURN relay server.
+
 ## Props (prop-hunt style)
 Glowing rings on the ground mark props hiders can pick up (grip / G). They reset every round.
 | Prop | How it helps |
@@ -123,6 +135,7 @@ Everything is generated in code (no downloaded models or image files):
 | Shop: ready | Point at READY + trigger | Enter |
 | Radar (if bought) | X | R |
 | Freeze gun / grenade / cloak (if bought) | Left stick click picks one, right trigger uses it | X / T / V |
+| Mute / unmute voice chat | Hold left stick click (1 s) | M |
 | Jump | A (or click the right stick) | Space (tap) |
 | Climb | Grip a ladder/crate/tree/rock and pull | Hold Space against it |
 
@@ -165,6 +178,7 @@ public/js/lighting.js  flashlights + dark areas (shader patch on every material)
 public/js/flashlight.js torches, visible beams
 public/js/ui.js       radar, inventory panel, shop, scoreboard
 public/js/fx.js       freeze beams, ice blocks, blind grenade
+public/js/voice.js    proximity voice chat (WebRTC)
 public/js/audio.js   synthesized sound effects
 public/js/net.js     WebSocket client
 ```

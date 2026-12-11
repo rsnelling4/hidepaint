@@ -26,6 +26,8 @@
     #vr { background: #7dff8a; color: #0b1a0e; }
     #vr:disabled { background: #44524a; color: #9aa59e; cursor: default; }
     #play { background: #2f3b34; color: #fff; }
+    #mic { width: 100%; margin-top: 16px; padding: 11px; font-size: 16px; background: #22302a; color: #cfe8d4; border: 1px solid #3a4a3f; }
+    #mic.on { background: #1d3a24; color: #7dff8a; border-color: #4f8a5a; }
     details { margin-top: 18px; color: #b9c7bd; font-size: 14px; line-height: 1.5; }
     summary { cursor: pointer; color: #fff; }
     #crosshair { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); font-size: 22px; display: none; pointer-events: none; text-shadow: 0 0 3px #000; }
@@ -49,6 +51,7 @@
       <input id="name" maxlength="16" placeholder="Player">
       <label for="room">Room (leave blank for the public room, or type a code to play with friends)</label>
       <input id="room" maxlength="20" placeholder="public">
+      <button id="mic">Turn on voice chat (microphone)</button>
       <div class="buttons">
         <button id="vr" disabled>Checking VR...</button>
         <button id="play">Play on desktop</button>
@@ -67,6 +70,7 @@
           When the radar pings, hiders get <b>3 seconds of stealth</b> to slip away. Hiders are a bit faster than the monster, but its sprint is stronger.</p>
         <p><b>Shop:</b> before every round you spend <b>coins</b> on gear for that round: flashlight 15, jump boots 30, speed boots 40, radar 60 (monster), blind grenade 90 (hiders), freeze gun 120, invisibility cloak 200 (hiders).
           Earn coins by staying hidden or catching hiders. Coins are kept between rounds, so save up for the big items! Point + trigger (or click / 1-7) to buy, Enter / READY when done.</p>
+        <p><b>Voice chat:</b> turn it on above before entering VR. In the lobby everyone hears everyone; during a round you only hear players near you (so the monster can hear you too!). Mute: hold the left stick click (VR) or press M.</p>
         <p>Monster: touch a hider with your hands to catch them. Duck down in real life to hide in bushes and corn!</p>
         <p><b>Desktop controls:</b> WASD move, Shift = sprint (with speed boots), Space = jump (hold against ladders/crates/trees to climb), F = flashlight, R = radar, X = freeze gun, T = blind grenade, V = cloak (if bought), mouse look (click to capture mouse), C = crouch, P = paint booth, click = paint / pick colour / catch,
           G = pick up / drop props, F = fill, B = brush size, Q/E = spin mannequin.</p>

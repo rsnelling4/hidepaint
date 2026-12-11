@@ -508,6 +508,15 @@ function handle(p, m) {
       broadcastGame(room);
       break;
     }
+    // ---- voice chat: pass WebRTC connection setup (offer/answer/ICE) to another
+    // player in the same room. The audio itself goes directly between players.
+    case 'rtc': {
+      const target = room.players.get(m.to);
+      if (!target || target === p || !m.data || typeof m.data !== 'object') break;
+      if (JSON.stringify(m.data).length > 16000) break;
+      send(target.ws, { t: 'rtc', from: p.id, data: m.data });
+      break;
+    }
     // ---- pre-round shop
     case 'buy': {
       const item = SHOP_BY_ID.get(m.item);

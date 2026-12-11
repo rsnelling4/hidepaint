@@ -131,10 +131,10 @@ export class Inventory {
 
   // rows: [{icon, name, state, stateColor, hint, selected}]. The panel is drawn
   // from the top down, only as tall as it needs to be.
-  set(rows, visible, coins = null) {
+  set(rows, visible, coins = null, mic = null, micHint = '') {
     this.mesh.visible = visible;
     if (!visible) return;
-    const key = JSON.stringify(rows) + coins;
+    const key = JSON.stringify(rows) + coins + mic + micHint;
     if (key === this.key) return;
     this.key = key;
     const { ctx, canvas } = this;
@@ -146,6 +146,20 @@ export class Inventory {
     ctx.font = 'bold 26px system-ui, sans-serif';
     ctx.textAlign = 'left';
     ctx.fillText('INVENTORY', 24, 38);
+    if (mic) {
+      const col = mic === 'on' ? '#7dff8a' : mic === 'muted' ? '#ff6a5a' : '#778';
+      ctx.fillStyle = col;
+      ctx.beginPath(); ctx.roundRect(200, 16, 12, 20, 6); ctx.fill();
+      ctx.strokeStyle = col; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(206, 28, 11, 0.1, Math.PI - 0.1); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(206, 39); ctx.lineTo(206, 45); ctx.stroke();
+      if (mic === 'muted') { ctx.beginPath(); ctx.moveTo(192, 14); ctx.lineTo(220, 46); ctx.stroke(); }
+      ctx.font = '22px system-ui, sans-serif';
+      ctx.fillText(mic === 'on' ? 'mic on' : mic === 'muted' ? 'muted' : 'mic off', 228, 36);
+      ctx.fillStyle = '#778';
+      ctx.fillText(micHint, 310, 36);
+      ctx.font = 'bold 26px system-ui, sans-serif';
+    }
     if (coins != null) {
       drawCoin(ctx, canvas.width - 40, 29, 13);
       ctx.fillStyle = '#ffd860'; ctx.textAlign = 'right';

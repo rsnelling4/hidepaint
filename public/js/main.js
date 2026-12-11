@@ -11,6 +11,7 @@ import { Radar, Inventory, Scoreboard, Shop } from './ui.js';
 import { inDarkZone } from './lighting.js';
 import { Items, ITEM_INFO } from './items.js';
 import { Fx } from './fx.js';
+import { Voice } from './voice.js';
 
 const $ = (id) => document.getElementById(id);
 const UP = new THREE.Vector3(0, 1, 0);
@@ -53,6 +54,7 @@ let flashOn = false;
 const flashPos = new THREE.Vector3(), flashDir = new THREE.Vector3(0, 0, -1);
 const net = new Net();
 const items = new Items(scene);
+const voice = new Voice(net, sfx);
 let cfg = { HUNT: 300 };
 let dusk = 0;
 
@@ -128,6 +130,11 @@ function getRemote(id) {
       flash: false, fd: new THREE.Vector3(0, 0, -1), g: 0, tG: 0, stealthUntil: 0, cloakUntil: 0, frozenUntil: 0,
     };
     r.avatar.root.visible = false;
+    r.bubble = new THREE.Sprite(bubbleMat);
+    r.bubble.scale.setScalar(0.24);
+    r.bubble.position.y = 0.5;
+    r.bubble.visible = false;
+    r.avatar.headGroup.add(r.bubble);
     scene.add(r.avatar.root);
     remotes.set(id, r);
   }
@@ -142,6 +149,18 @@ function removeRemote(id) {
   fx.setIce(id, false);
   remotes.delete(id);
 }
+// Speech bubble texture (drawn once)
+const bubbleMat = (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d');
+  g.fillStyle = 'rgba(255,255,255,0.95)';
+  g.beginPath(); g.ellipse(64, 54, 54, 40, 0, 0, 7); g.fill();
+  g.beginPath(); g.moveTo(40, 84); g.lineTo(30, 116); g.lineTo(66, 90); g.fill();
+  g.fillStyle = '#2b8a3e';
+  for (const x of [40, 64, 88]) { g.beginPath(); g.arc(x, 54, 9, 0, 7); g.fill(); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.SpriteMaterial({ map: t, transparent: true, depthWrite: false, fog: false });
+})();
 const lerpAngle = (a, b, t) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * t;
 
 // ------------------------------------------------------------ networking
@@ -154,7 +173,8 @@ net.on('welcome', (m) => {
   flashMsg(`Joined room "${m.room}"`);
 });
 net.on('full', () => flashMsg('That room is full. Try another room name.', 8000));
-net.on('close', () => { me.id = null; flashMsg('Disconnected - reconnecting...', 5000); });
+net.on('rtc', (m) => voice.signal(m.from, m.data));
+net.on('close', () => { me.id = null; voice.sync(null, []); flashMsg('Disconnected - reconnecting...', 5000); });
 
 net.on('game', (m) => {
   const now = performance.now();
@@ -184,6 +204,7 @@ net.on('game', (m) => {
     seen.add(id);
   }
   for (const id of [...remotes.keys()]) if (!seen.has(id)) removeRemote(id);
+  voice.sync(me.id, m.players.map((p) => p[0]));
   if (me.role !== prevRole) {
     myAvatar.setRole(me.role);
     if ((me.role === 'monster' || me.role === 'spectator') && paint.active) paint.close();
@@ -368,6 +389,7 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'Space' && !e.repeat) jumpTapped = true; // a quick tap still counts on a slow frame
   if (e.code === 'Space' && joined) e.preventDefault();
   if (!joined || e.repeat) return;
+  if (e.code === 'KeyM') { toggleMute(); return; }
   // Shop: 1-7 buy (or refund), Enter = ready
   if (shop.open) {
     const n = /^Digit([1-9])$/.exec(e.code);
@@ -409,6 +431,32 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.se
 
 const urlRoom = new URLSearchParams(location.search).get('room');
 if (urlRoom) $('room').value = urlRoom;
+
+// Voice chat button on the start screen. The browser asks for the microphone once;
+// after that it switches on by itself (unless you turned it off).
+const micBtn = $('mic');
+let voicePref = 'on';
+try { voicePref = localStorage.getItem('hp.voice') || 'on'; } catch { /* ignore */ }
+function updateMicButton() {
+  if (!voice.supported) { micBtn.textContent = 'Voice chat not supported in this browser'; micBtn.disabled = true; return; }
+  const on = !!voice.track && voicePref !== 'off';
+  micBtn.classList.toggle('on', on && !voice.muted);
+  micBtn.textContent = voice.state === 'asking' ? 'Allow the microphone in the browser prompt...'
+    : voice.state === 'denied' ? 'Microphone blocked - you can still hear others'
+    : !on ? 'Turn on voice chat (microphone)'
+    : voice.muted ? 'Voice chat: muted (tap to unmute)' : 'Voice chat: ON (tap to mute)';
+}
+micBtn.addEventListener('click', async () => {
+  sfx.init();
+  if (voice.track && voicePref !== 'off') { voice.setMuted(!voice.muted); updateMicButton(); return; }
+  voicePref = 'on';
+  try { localStorage.setItem('hp.voice', 'on'); } catch { /* ignore */ }
+  voice.state = 'asking'; updateMicButton();
+  await voice.startMic();
+  voice.setMuted(false);
+  updateMicButton();
+});
+voice.alreadyAllowed().then((ok) => { if (ok && voicePref !== 'off') voice.startMic().then(updateMicButton); else updateMicButton(); });
 
 function join() {
   sfx.init();
@@ -455,7 +503,8 @@ vrBtn.addEventListener('click', async () => {
 });
 
 // ------------------------------------------------------------ input
-const inp = { mx: 0, my: 0, turn: 0, snap: 0, trigger: false, triggerEdge: false, paintEdge: false, fillEdge: false, gripL: false, gripR: false, gripLHeld: false, gripRHeld: false, flashEdge: false, radarEdge: false, jump: false, jumpEdge: false, cycleEdge: false };
+const inp = { mx: 0, my: 0, turn: 0, snap: 0, trigger: false, triggerEdge: false, paintEdge: false, fillEdge: false, gripL: false, gripR: false, gripLHeld: false, gripRHeld: false, flashEdge: false, radarEdge: false, jump: false, jumpEdge: false, cycleEdge: false, muteEdge: false };
+const stickHold = { down: false, at: 0, long: false };
 const prev = {};
 const edge = (name, val) => { const e = val && !prev[name]; prev[name] = val; return e; };
 
@@ -515,7 +564,13 @@ function readInput() {
   inp.gripRHeld = gripR;
   inp.jump = jumpBtn;
   inp.jumpEdge = edge('jump', jumpBtn);
-  inp.cycleEdge = edge('cycle', cycleBtn);
+  // left stick click: tap = pick which item the trigger uses, hold 0.8 s = mute/unmute your mic
+  const tNow = performance.now();
+  inp.cycleEdge = false; inp.muteEdge = false;
+  if (cycleBtn && !stickHold.down) { stickHold.at = tNow; stickHold.long = false; }
+  if (cycleBtn && !stickHold.long && tNow - stickHold.at > 800) { inp.muteEdge = true; stickHold.long = true; }
+  if (!cycleBtn && stickHold.down && !stickHold.long) inp.cycleEdge = true;
+  stickHold.down = cycleBtn;
   inp.snap = edge('snap', Math.abs(turn) > 0.7) ? Math.sign(turn) : 0;
 }
 
@@ -588,6 +643,7 @@ function updateLocal(dt) {
   if (inp.radarEdge && joined && !paint.active && !shop.open) useRadar();
   // VR: left stick click picks an item, right trigger uses it
   if (presenting && inp.cycleEdge && joined) cycleItem();
+  if (inp.muteEdge && joined) toggleMute();
   if (presenting && inp.triggerEdge && joined && !paint.active && !shop.open && game.phase === 'hunt') {
     const it = selected || firstItem();
     if (it) useItem(it);
@@ -1069,9 +1125,36 @@ function updateHud(now) {
 let nextBeat = 0;
 let myStepDist = 0;
 const lastHead = new THREE.Vector3().copy(rig.position);
+// Who you can hear. Lobby, shop and scoreboard: everyone, at full volume.
+// During a round: people near you (fading out from 15 m to 30 m), heard from where they are.
+// Caught players (ghosts) can only be heard by other ghosts, so they can't give hiders away.
+function voiceInfo(id) {
+  const r = remotes.get(id);
+  if (!r || !r.has) return null;
+  const round = game.phase === 'hide' || game.phase === 'hunt';
+  if (!round) return { x: head.x + fwd.x, y: head.y, z: head.z + fwd.z, vol: 1 };
+  if (r.role === 'spectator' && me.role !== 'spectator') return { x: r.head.x, y: r.head.y, z: r.head.z, vol: 0 };
+  const d = Math.hypot(r.head.x - head.x, r.head.z - head.z);
+  const vol = me.role === 'spectator' ? 1 : THREE.MathUtils.clamp((30 - d) / 15, 0, 1);
+  return { x: r.head.x, y: r.head.y, z: r.head.z, vol };
+}
+function toggleMute() {
+  if (!voice.track) {
+    if (renderer.xr.isPresenting) { flashMsg('Voice is off - turn it on from the start screen before entering VR', 4000); return; }
+    voice.startMic().then((ok) => { flashMsg(ok ? 'Microphone ON (M to mute)' : 'Microphone blocked - allow it in the browser', 3500); updateMicButton(); });
+    return;
+  }
+  voice.setMuted(!voice.muted);
+  sfx.click();
+  flashMsg(voice.muted ? 'Microphone muted' : 'Microphone on', 2000);
+  updateMicButton();
+}
+
 function updateAudio(now, dt) {
   if (!sfx.ctx) return;
   sfx.setListener(head, fwd);
+  voice.update(voiceInfo);
+  for (const r of remotes.values()) r.bubble.visible = voice.speaking(r.id);
   sfx.ambient(now, dusk);
 
   // Footsteps you can hear from the direction they come from
@@ -1142,7 +1225,8 @@ function updateGear(now) {
   }
   const held = items.heldBy(me.id);
   if (held) rows.push({ icon: 'prop', name: held.type === 'decoy' ? 'Decoy' : held.type === 'branch' ? 'Branch' : 'Disguise', state: held.info.wear ? 'worn' : 'held', hint: vr ? 'grip' : 'G' });
-  inventory.set(rows, joined && !!me.id && !scoreboard.mesh.visible && !shop.open, wallet.coins);
+  const mic = !voice.track ? 'off' : voice.muted ? 'muted' : 'on';
+  inventory.set(rows, joined && !!me.id && !scoreboard.mesh.visible && !shop.open, wallet.coins, mic, vr ? '' : '(M)');
 }
 let lastSend = 0;
 const r3 = (v) => [Math.round(v.x * 1000) / 1000, Math.round(v.y * 1000) / 1000, Math.round(v.z * 1000) / 1000];
@@ -1159,7 +1243,7 @@ const preview = {
   cam: qs.has('cam') ? qs.get('cam').split(',').map(Number) : null,
 };
 
-if (qs.has('debug')) window.__hp = { roleItems, radar, st: () => ({ myFrozenUntil, myBlindUntil, myCloakUntil, flashOn, now: performance.now() }), shop, wallet, useItem, shopClick, fx, items, grabOrDrop, grabTarget, teleport, me, rig, camera, head, renderer, game, useRadar, scoreboard, world, body, keys, remotes, toggleFlash: (on) => { flashOn = on; } };
+if (qs.has('debug')) window.__hp = { voice, roleItems, radar, st: () => ({ myFrozenUntil, myBlindUntil, myCloakUntil, flashOn, now: performance.now() }), shop, wallet, useItem, shopClick, fx, items, grabOrDrop, grabTarget, teleport, me, rig, camera, head, renderer, game, useRadar, scoreboard, world, body, keys, remotes, toggleFlash: (on) => { flashOn = on; } };
 
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
