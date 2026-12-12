@@ -607,7 +607,12 @@ function join(ws, m) {
   room.players.set(p.id, p);
   send(ws, { t: 'welcome', id: p.id, room: room.name, cfg: CFG, shop: SHOP_ITEMS, map: room.map, seed: room.esc ? room.esc.seed : undefined, admin, name });
   if (admin) adminInfo(p);
-  if (!admin && m.adminKey && cleanName(m.name).toLowerCase() === ADMIN_NAME) send(ws, { t: 'event', kind: 'deny', msg: 'Wrong admin password' });
+  if (!admin && cleanName(m.name).toLowerCase() === ADMIN_NAME) {
+    const msg = !ADMIN_KEY ? 'Admin is off: ADMIN_KEY is not set on the server'
+      : !m.adminKey ? 'Type the admin password on the start screen'
+      : 'Wrong admin password';
+    send(ws, { t: 'event', kind: 'deny', msg });
+  }
   wallet(p);
   for (const o of room.players.values()) {
     if (o === p) continue;

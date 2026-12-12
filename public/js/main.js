@@ -1403,9 +1403,12 @@ function partAt(r, x, y, z) {
   return (rel < 0.42 ? 'leg' : 'arm') + side;
 }
 function toggleAdmin() {
-  if (!me.admin) return;
+  if (!me.admin) {
+    if (isAdminName($('name').value)) { flashMsg('Not logged in as admin - check the admin password on the start screen', 4000); sfx.deny(); }
+    return;
+  }
   if (adminPanel.open) { adminPanel.hide(); sfx.click(); return; }
-  if (paint.active && performance.now() - (paint.openedAt || 0) < 500) paint.close(); // Y+B also toggled the paint booth
+  if (paint.active) paint.close(); // Y or B on its own toggles the paint booth
   menu.hide();
   updateHead();
   adminPanel.show(head, fwd, touch.enabled ? 0.75 : 0.95);
