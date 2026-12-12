@@ -1,7 +1,7 @@
 // A player avatar: a paintable monkey. Round body with a belly patch, a head
 // with a face mask, muzzle and big ears, stretchy arms that reach to where your
 // hands really are, short legs that step as you move, and a curly tail. The
-// monster is a horned demon-gorilla with red eyes, fangs and back spikes.
+// monster is a filthy grey plush horror with a huge jagged grin (see below).
 //
 // Paint: every furry part maps into its own corner of one small canvas (an
 // "atlas"), so painting the head doesn't also paint the belly. The face colour
@@ -92,7 +92,6 @@ export const eyesGeo = mergeGeometries([-1, 1].flatMap((s) => [
   tint(new THREE.SphereGeometry(0.008, 6, 4).translate(s * 0.066 + 0.009, 0.013, -0.035), 0xffffff),
 ]));
 export const eyeMat = withLighting(new THREE.MeshBasicMaterial({ vertexColors: true }), false); // hider eyes go dark in the dark
-const monsterEyeMat = new THREE.MeshBasicMaterial({ vertexColors: true, color: 0xff3a22 });
 
 // Limbs: unit-length (y 0..1) tubes, stretched between joints each frame.
 const armGeo = atlas(new THREE.CylinderGeometry(0.045, 0.055, 1, 8, 1, true).translate(0, 0.5, 0), PAINT_RECTS.arms);
@@ -115,47 +114,157 @@ const tailGeo = (() => {
 const shadowGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
 
 // ------------------------------------------------------------ monster parts
-function hornGeo(s) {
-  const g = new THREE.ConeGeometry(0.06, 0.32, 10, 8).translate(0, 0.16, 0).toNonIndexed();
-  const p = g.attributes.position, col = new Float32Array(p.count * 3);
-  const base = new THREE.Color(0xe8dcc0), tip = new THREE.Color(0x3a2a22), c = new THREE.Color();
+// The monster: a filthy grey plush thing with a round head, little round ears, a
+// dark sunken band where its eyes should be (two pinprick lights deep inside) and
+// a huge gaping grin packed with jagged teeth. Its jaw drops open when it lunges.
+const monsterTex = (() => {
+  const S = 256, c = document.createElement('canvas');
+  c.width = c.height = S;
+  const g = c.getContext('2d');
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  g.fillStyle = '#76716c';
+  g.fillRect(0, 0, S, S);
+  // matted fur: lots of short strokes, lighter and darker
+  for (let i = 0; i < 2600; i++) {
+    const x = rnd() * S, y = rnd() * S, a = rnd() * Math.PI, l = 3 + rnd() * 7, v = 80 + rnd() * 65 | 0;
+    g.strokeStyle = `rgba(${v},${v - 3},${v - 6},${0.35 + rnd() * 0.4})`;
+    g.lineWidth = 1 + rnd() * 1.5;
+    g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); g.stroke();
+  }
+  // grime
+  for (let i = 0; i < 40; i++) {
+    const x = rnd() * S, y = rnd() * S, r = 6 + rnd() * 22;
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, 'rgba(40,34,30,0.35)'); gr.addColorStop(1, 'rgba(40,34,30,0)');
+    g.fillStyle = gr; g.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  // dark red stains with a few drips
+  for (let i = 0; i < 26; i++) {
+    const x = rnd() * S, y = rnd() * S, r = 4 + rnd() * 14;
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, 'rgba(92,8,10,0.85)'); gr.addColorStop(0.6, 'rgba(70,6,8,0.5)'); gr.addColorStop(1, 'rgba(60,5,6,0)');
+    g.fillStyle = gr; g.fillRect(x - r, y - r, r * 2, r * 2);
+    if (rnd() < 0.4) { g.fillStyle = 'rgba(80,6,8,0.6)'; g.fillRect(x - 1, y, 2 + rnd() * 2, r * (1 + rnd() * 1.5)); }
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+})();
+const monsterMat = withLighting(new THREE.MeshLambertMaterial({ map: monsterTex, emissive: 0x0c0707 }));
+
+// Round head with small round ears up top (no monkey muzzle).
+const monsterHeadGeo = (() => {
+  const parts = [atlas(new THREE.SphereGeometry(0.205, 22, 16).scale(1.02, 1.0, 1), PAINT_RECTS.head)];
+  for (const s of [-1, 1]) {
+    parts.push(atlas(new THREE.SphereGeometry(0.075, 12, 8).scale(1, 1, 0.5).rotateZ(-s * 0.5).translate(s * 0.16, 0.13, 0.03), PAINT_RECTS.ears));
+    parts.push(tint(new THREE.SphereGeometry(0.045, 10, 6).scale(1, 1, 0.3).rotateZ(-s * 0.5).translate(s * 0.163, 0.132, -0.003), 0x1c1414));
+  }
+  return mergeGeometries(parts.map((g) => { // vertex colours on everything (the fur parts get white = untinted)
+    if (!g.attributes.color) { const n = g.attributes.position.count; g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 3).fill(1), 3)); }
+    if (!g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+    return g;
+  }));
+})();
+const monsterHeadMat = withLighting(new THREE.MeshLambertMaterial({ map: monsterTex, vertexColors: true, emissive: 0x0c0707 }));
+
+// Face parts are drawn flat (x, y = across / up the face, z = height above the
+// skin) and then wrapped onto the front of the head sphere.
+const FACE_R = 0.207;
+function wrap(geo) {
+  const g = geo.index ? geo.toNonIndexed() : geo;
+  const p = g.attributes.position;
   for (let i = 0; i < p.count; i++) {
-    const t = p.getY(i) / 0.32;
-    p.setX(i, p.getX(i) + s * t * t * 0.14);
-    p.setZ(i, p.getZ(i) + t * t * 0.05);
-    c.copy(base).lerp(tip, Math.pow(t, 2.5));
-    col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
+    const x = -p.getX(i), y = p.getY(i), h = p.getZ(i); // mirror x so faces keep their winding
+    const bz = -Math.sqrt(Math.max(0.0004, FACE_R * FACE_R - x * x - y * y));
+    const k = (FACE_R + h) / FACE_R;
+    p.setXYZ(i, x * k, y * k, bz * k);
   }
-  g.deleteAttribute('uv');
-  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
   g.computeVertexNormals();
-  return g.rotateZ(-s * 0.35).translate(s * 0.12, 0.13, 0.0);
+  return g;
 }
-const hornsGeo = mergeGeometries([hornGeo(-1), hornGeo(1)]);
-const hornMat = withLighting(new THREE.MeshLambertMaterial({ vertexColors: true }));
-const mouthGeo = (() => {
-  const parts = [tint(new THREE.SphereGeometry(0.1, 16, 10).scale(1, 0.42, 0.35), 0x2a0507)];
-  for (let i = 0; i < 6; i++) parts.push(tint(new THREE.ConeGeometry(0.013, 0.04, 5).rotateX(Math.PI).translate(-0.07 + (i * 0.14) / 5, 0.024, -0.028), 0xf4efe2));
-  for (let i = 0; i < 5; i++) parts.push(tint(new THREE.ConeGeometry(0.011, 0.032, 5).translate(-0.058 + (i * 0.116) / 4, -0.024, -0.028), 0xf4efe2));
-  return mergeGeometries(parts);
-})();
-const mouthMat = withLighting(new THREE.MeshBasicMaterial({ vertexColors: true }), false);
-const spikesGeo = (() => {
-  const parts = [];
-  for (let i = 0; i < 5; i++) {
-    const y = 0.85 - i * 0.16, size = 1 - i * 0.1;
-    parts.push(tint(new THREE.ConeGeometry(0.05 * size, 0.16 * size, 6).rotateX(Math.PI / 2 - 0.5).translate(0, y, 0.25 - Math.abs(y - 0.45) * 0.12), 0xffffff));
+function shade(geo, fn) { // vertex colours from position: fn(x, y) -> THREE.Color
+  const g = geo.index ? geo.toNonIndexed() : geo;
+  for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal') g.deleteAttribute(k);
+  const p = g.attributes.position, a = new Float32Array(p.count * 3);
+  for (let i = 0; i < p.count; i++) { const c = fn(p.getX(i), p.getY(i)); a[i * 3] = c.r; a[i * 3 + 1] = c.g; a[i * 3 + 2] = c.b; }
+  g.setAttribute('color', new THREE.BufferAttribute(a, 3));
+  return g;
+}
+// The grin: corners curl up toward the cheeks, the bottom hangs low.
+const GRIN_W = 0.17;
+const grinTop = (x) => -0.025 + 0.07 * (x / GRIN_W) ** 2;
+const grinBot = (x) => -0.185 + 0.23 * (x / GRIN_W) ** 2;
+function grinSheet(v0, v1, h, edge, deep) { // a patch of mouth from fraction v0 to v1 (top -> bottom)
+  const N = 24, M = 8, pos = [], idx = [];
+  for (let i = 0; i <= N; i++) {
+    const x = -GRIN_W + (2 * GRIN_W * i) / N;
+    for (let j = 0; j <= M; j++) {
+      const v = v0 + ((v1 - v0) * j) / M, y = grinTop(x) + (grinBot(x) - grinTop(x)) * v;
+      pos.push(x * 0.995, y, h);
+    }
   }
-  return mergeGeometries(parts);
+  for (let i = 0; i < N; i++) for (let j = 0; j < M; j++) {
+    const a = i * (M + 1) + j, b = a + M + 1;
+    idx.push(a, a + 1, b, b, a + 1, b + 1);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  const cE = new THREE.Color(edge), cD = new THREE.Color(deep), c = new THREE.Color();
+  return shade(g, (x, y) => { // darker toward the middle of the mouth = depth
+    const t = (y - grinTop(x)) / Math.max(0.001, grinBot(x) - grinTop(x));
+    return c.copy(cE).lerp(cD, Math.sin(Math.PI * Math.min(1, Math.max(0, t))) * (1 - (x / GRIN_W) ** 4));
+  });
+}
+function teethRow(top, rnd) {
+  const parts = [], n = top ? 21 : 18;
+  for (let i = 0; i < n; i++) {
+    const f = (i + 0.5) / n, x = -GRIN_W * 0.9 + f * GRIN_W * 1.8;
+    const mid = 1 - Math.abs(x / GRIN_W);
+    const len = (0.022 + rnd() * 0.024) * (0.35 + mid * 0.8), r = 0.0075 + rnd() * 0.004;
+    const y = (top ? grinTop(x) : grinBot(x)) + (top ? -0.004 : 0.004);
+    const shadeT = 0.75 + rnd() * 0.25;
+    const col = new THREE.Color(0xeae0c6).multiplyScalar(shadeT).lerp(new THREE.Color(0x8a6a3a), rnd() * 0.3);
+    const tooth = tint(new THREE.ConeGeometry(r, len, 4).rotateY(rnd()).rotateX(top ? Math.PI : 0)
+      .rotateZ((rnd() - 0.5) * 0.45 + (top ? 1 : -1) * x * 0.7) // jagged, and fanning with the curve
+      .translate(x, y + (top ? -len / 2 : len / 2), 0.012), col.getHex());
+    parts.push(tooth);
+  }
+  return parts;
+}
+const monsterFaceGeo = (() => {
+  let seed = 11;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const parts = [];
+  // the sunken eye band: a rough, smudged dark patch across the upper face with
+  // two deeper hollows in it (no cartoon eyes: just shadow)
+  const band = [[0, 0.06, 0.125, 0.042, 0x2a2220], [0.045, 0.082, 0.07, 0.03, 0x231c1a], [-0.055, 0.08, 0.065, 0.028, 0x2a2220],
+    [0.1, 0.052, 0.04, 0.035, 0x2e2522], [-0.1, 0.05, 0.04, 0.036, 0x261e1c], [0, 0.04, 0.07, 0.025, 0x1e1716]];
+  band.forEach(([x, y, w, h, c], i) => parts.push(tint(new THREE.CircleGeometry(1, 22).scale(w, h, 1).rotateZ((rnd() - 0.5) * 0.3).translate(x, y, 0.003 + i * 0.0004), c)));
+  for (const s of [-1, 1]) {
+    parts.push(tint(new THREE.CircleGeometry(0.032, 18).scale(1.15, 0.75, 1).rotateZ(s * 0.25).translate(s * 0.066, 0.06, 0.0062), 0x120c0b));
+    parts.push(tint(new THREE.CircleGeometry(0.018, 14).scale(1.1, 0.7, 1).translate(s * 0.066, 0.058, 0.0066), 0x040202));
+  }
+  // mouth: lips, the inside, the tongue and two rows of teeth
+  parts.push(grinSheet(-0.08, 1.08, 0.002, 0x3a1214, 0x3a1214));
+  parts.push(grinSheet(0, 0.62, 0.004, 0x6a0c0e, 0x0a0102));
+  parts.push(...teethRow(true, rnd));
+  return mergeGeometries(parts.map(wrap));
 })();
-const spikeMat = withLighting(new THREE.MeshLambertMaterial({ vertexColors: true, color: 0x2a0508 }));
-const monsterMat = withLighting(new THREE.MeshLambertMaterial({ color: 0x3a0d14, emissive: 0x1a0000 }));
-const monsterFaceGeo = (() => { // the demon-gorilla's darker face plate + heavy brow
-  const parts = [tint(new THREE.SphereGeometry(0.13, 14, 10).scale(1.25, 0.95, 0.55).translate(0, -0.01, -0.15), 0x1a0508)];
-  parts.push(tint(new THREE.BoxGeometry(0.3, 0.05, 0.08).translate(0, 0.07, -0.19), 0x12030a));
-  return mergeGeometries(parts);
+// the lower jaw (drops open): lower inside, tongue, bottom teeth
+const monsterJawGeo = (() => {
+  let seed = 23;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const parts = [grinSheet(0.45, 1.0, 0.005, 0x6a0c0e, 0x0a0102)];
+  parts.push(tint(new THREE.SphereGeometry(0.06, 12, 8).scale(1.1, 0.45, 0.3).translate(0, -0.115, 0.008), 0x7a2226));
+  parts.push(...teethRow(false, rnd));
+  return mergeGeometries(parts.map(wrap));
 })();
-const monsterFaceMat = withLighting(new THREE.MeshLambertMaterial({ vertexColors: true }));
+const monsterFaceMat = withLighting(new THREE.MeshLambertMaterial({ vertexColors: true, emissive: 0x080404 }));
+// two pinprick lights deep in the sockets
+const monsterEyesGeo = wrap(mergeGeometries([-1, 1].map((s) => tint(new THREE.SphereGeometry(0.0045, 6, 4).translate(s * 0.066, 0.058, 0.006), 0xffffff))));
+const monsterEyeMat = new THREE.MeshBasicMaterial({ color: 0xd8200e });
 
 // ------------------------------------------------------------ hats + extras (vertex-coloured)
 const accMat = withLighting(new THREE.MeshLambertMaterial({ vertexColors: true }));
@@ -282,9 +391,6 @@ export class Avatar {
     this.body = pm(torsoGeo, this.lean);
     this.legs = [-1, 1].map(() => pm(legGeo, this.bodyGroup));
     this.tail = pm(tailGeo, this.lean);
-    this.spikes = new THREE.Mesh(spikesGeo, spikeMat);
-    this.spikes.visible = false;
-    this.body.add(this.spikes);
 
     this.headGroup = new THREE.Group();
     this.lean.add(this.headGroup);
@@ -292,16 +398,11 @@ export class Avatar {
     this.eyes = new THREE.Mesh(eyesGeo, eyeMat);
     this.eyes.position.set(0, 0.035, -0.2);
     this.headGroup.add(this.eyes);
+    // monster face (hidden unless this avatar is the monster)
     this.monsterFace = new THREE.Mesh(monsterFaceGeo, monsterFaceMat);
-    this.monsterFace.visible = false;
-    this.headGroup.add(this.monsterFace);
-    this.horns = new THREE.Mesh(hornsGeo, hornMat);
-    this.horns.visible = false;
-    this.headGroup.add(this.horns);
-    this.mouth = new THREE.Mesh(mouthGeo, mouthMat);
-    this.mouth.visible = false;
-    this.mouth.position.set(0, -0.085, -0.235);
-    this.headGroup.add(this.mouth);
+    this.jaw = new THREE.Mesh(monsterJawGeo, monsterFaceMat);
+    this.monsterEyes = new THREE.Mesh(monsterEyesGeo, monsterEyeMat);
+    for (const x of [this.monsterFace, this.jaw, this.monsterEyes]) { x.visible = false; this.headGroup.add(x); }
     this.hat = new THREE.Mesh(new THREE.BufferGeometry(), accMat);
     this.hat.visible = false;
     this.headGroup.add(this.hat);
@@ -350,16 +451,14 @@ export class Avatar {
     const m = role === 'monster';
     const skin = m ? monsterMat : this.material;
     for (const x of this.paintMeshes) x.material = skin;
+    this.head.geometry = m ? monsterHeadGeo : headGeo;
+    this.head.material = m ? monsterHeadMat : this.material;
+    this.tail.visible = !m;
     for (const f of this.feet) f.scale.setScalar(m ? 1.4 : 1);
     for (const h of this.hands) h.scale.setScalar(m ? 1.6 : 1);
-    this.eyes.material = m ? monsterEyeMat : eyeMat;
-    this.eyes.scale.set(m ? 1.25 : 1, m ? 0.7 : 1, 1);
-    this.eyes.position.z = m ? -0.215 : -0.2;
-    this.headGroup.scale.setScalar(m ? 1.2 : 1);
-    this.horns.visible = m;
-    this.spikes.visible = m;
-    this.mouth.visible = m;
-    this.monsterFace.visible = m;
+    this.eyes.visible = !m;
+    this.headGroup.scale.setScalar(m ? 1.3 : 1);
+    this.monsterFace.visible = this.jaw.visible = this.monsterEyes.visible = m;
     this.width = m ? 1.35 : 1;
     this.updateAccessories();
   }
@@ -447,7 +546,6 @@ export class Avatar {
     const tH = shoulder + 0.1 - (hip - 0.05);
     this.body.position.y = hip - 0.05;
     this.body.scale.set(W * (1 + a.move * 0.03 * (1 - step) - breathe * 0.5), tH * (1 + breathe), W * (1.05 - breathe * 0.5));
-    this.spikes.scale.set(1 / W, 1, 1);
     this.lean.position.y = bob;
     const clamp = (v) => Math.max(-0.13, Math.min(0.13, v));
     this.lean.rotation.x += (clamp(-vf * 0.06) - this.lean.rotation.x) * Math.min(1, dt * 8);
@@ -477,11 +575,13 @@ export class Avatar {
 
     // blink
     if (now > a.blinkAt + 0.13) a.blinkAt = now + 2 + Math.random() * 4;
-    this.eyes.scale.y = (m ? 0.7 : 1) * (now > a.blinkAt ? 0.12 : 1);
-    // monster jaw snaps open now and then, wider when charging
+    this.eyes.scale.y = now > a.blinkAt ? 0.12 : 1;
+    // monster: the jaw hangs open, gapes wider now and then and when it charges;
+    // the pinprick eyes flicker
     if (m) {
       const snap = Math.pow(Math.max(0, Math.sin(now * 1.4 + a.seed)), 6);
-      this.mouth.scale.set(1.3, 0.7 + snap * 1.1 + a.move * 0.4, 1.2);
+      this.jaw.rotation.x = -(0.04 + snap * 0.12 + a.move * 0.1);
+      this.monsterEyes.visible = Math.sin(now * 23 + a.seed * 5) > -0.92;
     }
 
     // hands + arms (shoulder -> hand, in root space)

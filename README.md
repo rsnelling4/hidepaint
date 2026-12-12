@@ -1,7 +1,7 @@
 # Hide & Paint (working title)
 
 A multiplayer VR hide-and-seek game for Meta Quest 3/3S that runs in the Quest browser (WebXR).
-Everyone plays as a **monkey**. One player is the **monster** (a horned demon-gorilla). Everyone else **hides**, and can **paint their fur** to blend into the world.
+Everyone plays as a **monkey**. One player is the **monster** (a filthy grey plush horror with a huge jagged grin). Everyone else **hides**, and can **paint their fur** to blend into the world.
 Matches start in a **lobby** where players **vote for the map** (Sunset Farm, Jungle Ruins or Frosty Village), shop and dress up their monkey.
 Before each round there's a **shop**: spend **coins** on gear like a flashlight, speed boots, a radar, a freeze gun or an invisibility cloak.
 Score points by surviving or catching: **the first player to 1000 points wins the match**.
@@ -146,7 +146,7 @@ Vote for **The Backrooms** and everyone plays together against the **Stalker**, 
   - Keys glow and **chime**, so listen for them.
 - **Time:** 20 s head start, then 12 minutes. Anyone still inside when time runs out is lost forever.
 - **The maze:** 28 x 28 rooms (4 m each), with loops and open pillar halls. It's generated from a seed: **a new layout every round**.
-- **The Stalker:** a tall horned thing. It wanders, drifting towards where you are more and more as time passes.
+- **The Stalker:** a filthy grey plush thing with a huge jagged grin. It wanders, drifting towards where you are more and more as time passes.
   - **Sight:** it sees about 19 m in the light, but only 6 m in the dark. If your flashlight is on, it can see you from 26 m.
   - **Hearing:** walking near it, sprinting, damp carpet and alarms all give you away.
   - **Losing it:** it chases until it loses sight of you, then searches where you were heading.
@@ -180,7 +180,7 @@ Everything is generated in code (no downloaded models or image files):
 - **Surfaces** get procedurally drawn detail textures (planks, staves, shingles, cobbles, straw, bark, leaves, grass) mapped in world space, plus soft contact shading where objects meet the ground.
 - **Shapes** use noise-displaced "organic" geometry for bushes, tree canopies, rocks, clouds and hills; lathe-turned barrels and trunks; rounded crates and hay bales.
 - **Life**: trees and plants sway in the wind, the pond ripples, a flag waves, the windmill turns, chickens wander and peck by the barn, butterflies circle the flowers and birds fly overhead.
-- **Avatars** are monkeys that animate from movement: legs step, the body bobs and leans, the tail swishes, the arms stretch to where your real hands are, they breathe and blink. The monster is a demon-gorilla with curved horns, red eyes, back spikes and a snapping jaw.
+- **Avatars** are monkeys that animate from movement: legs step, the body bobs and leans, the tail swishes, the arms stretch to where your real hands are, they breathe and blink. The monster is a stained, matted grey plush creature: round head, small ears, a dark sunken band with two pinprick eyes, and a gaping grin full of jagged teeth whose jaw drops open as it charges.
 
 ## Controls
 | | Quest controllers | Desktop (for testing) |
@@ -259,7 +259,7 @@ escape.js            Escape mode on the server: Stalker AI, keys, doors, traps, 
 public/js/lobby.js   lobby menu: map vote, shop, monkey customisation
 public/js/props.js   shared colours, surface-detail shader + textures, organic-shape helper, prop models
 public/js/items.js   pick-up props: disguises, leafy branch, decoy
-public/js/avatar.js  paintable, animated monkey avatar, hats + accessories (+ monster horns/jaw/spikes)
+public/js/avatar.js  paintable, animated monkey avatar, hats + accessories (+ the monster's head, grin and jaw)
 public/js/paint.js   paint booth (mannequin, palette, colour picker)
 public/js/hud.js     head-locked HUD + monster blindfold
 public/js/lighting.js  flashlights + dark areas (shader patch on every material)
