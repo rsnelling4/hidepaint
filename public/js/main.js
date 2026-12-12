@@ -36,7 +36,12 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.05, 300);
 camera.position.set(0, 1.6, 0);
 const rig = new THREE.Group(); // moving the rig moves the player
-rig.add(camera);
+// In VR your real head + hands sit a bit lower than in the room (a short, long-armed
+// monkey): hands hanging at your sides are near the ground, ready to push off it.
+const VR_DROP = 0.5;
+const vrBody = new THREE.Group();
+rig.add(vrBody);
+vrBody.add(camera);
 rig.position.set(0, 0, 7);
 scene.add(rig);
 
@@ -653,6 +658,7 @@ net.on('snap', (m) => {
     r.flash = s[11] === 1;
     if (r.flash) r.fd.set(s[12], s[13], s[14]);
     r.tG = s[15] || 0;
+    r.avatar.setLegless(s[16] === 1); // VR player: no legs
     if (!r.has) {
       r.has = true;
       r.g = r.tG;
@@ -747,7 +753,7 @@ const hands = { left: null, right: null };
 for (let i = 0; i < 2; i++) {
   const ray = renderer.xr.getController(i);
   const grip = renderer.xr.getControllerGrip(i);
-  rig.add(ray, grip);
+  vrBody.add(ray, grip);
   ray.addEventListener('connected', (e) => { if (e.data.handedness) hands[e.data.handedness] = { ray, grip }; });
   ray.addEventListener('disconnected', () => {
     for (const k of ['left', 'right']) if (hands[k] && hands[k].ray === ray) hands[k] = null;
@@ -1063,6 +1069,8 @@ function updateSprint(dt, presenting, moving) {
 
 function updateLocal(dt) {
   const presenting = renderer.xr.isPresenting;
+  vrBody.position.y = presenting ? -VR_DROP : 0;
+  rig.updateMatrixWorld(true);
   updateHead();
 
   if (inp.paintEdge && joined) {
@@ -1114,7 +1122,7 @@ function updateLocal(dt) {
     const n = Math.min(12, Math.ceil(Math.hypot(flight.v.x, flight.v.z) * dt / 0.08) || 1);
     for (let i = 0; i < n && flight; i++) updateFlight(dt / n);
   }
-  const moving = !carried && !flight && !still && !!(inp.mx || inp.my);
+  const moving = !carried && !flight && !still && !presenting && !!(inp.mx || inp.my); // VR: you move with your arms (updateArms)
   if (!carried) updateSprint(dt, presenting, moving);
   if (moving) {
     const legPenalty = me.role === 'hider' ? [0.45, 0.72, 1][legsLeft()] : 1; // hopping on one leg / dragging yourself
@@ -1140,7 +1148,12 @@ function updateLocal(dt) {
   }
   if (!l) lPos.copy(head).y -= 0.5;
   if (!r) rPos.copy(head).y -= 0.5;
+  myAvatar.setLegless(presenting);
   myAvatar.setPose(head, headYaw, l, r, rig.position.y);
+  if (presenting) { // your hands turn with the controllers, palms facing in
+    if (hands.left) hands.left.grip.getWorldQuaternion(myAvatar.hands[0].quaternion).multiply(PALM_IN[0]);
+    if (hands.right) hands.right.grip.getWorldQuaternion(myAvatar.hands[1].quaternion).multiply(PALM_IN[1]);
+  }
   updateHolding(dt, presenting);
   myAvatar.setFade(performance.now() < myStealthUntil || performance.now() < myCloakUntil ? 0.35 : 1);
 
@@ -1186,7 +1199,87 @@ function gripPress(hand, presenting) {
   grabOrDrop(hand);
 }
 
+// ------------------------------------------------------------ VR: move with your arms
+// No stick walking in VR. A hand that touches the ground, a wall or the top of
+// something sticks there; moving it moves your body the other way (push down to
+// rise, sweep back to go forward). Let go with speed and you fling yourself.
+const ARM = { R: 0.06, RELEASE: 0.035, MAX_STEP: 0.25, MAX_V: 6.5, MAX_UP: 6.5, BOOST: 1.25 };
+const arms = { h: [0, 1].map(() => ({ on: false, anchor: new THREE.Vector3(), n: new THREE.Vector3() })), vel: new THREE.Vector3(), air: new THREE.Vector3(), touching: false, t: 0 };
+const PALM_IN = [Math.PI / 2, -Math.PI / 2].map((a) => new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), a));
+const _ap = new THREE.Vector3(), _push = new THREE.Vector3(), _shift = new THREE.Vector3(), _xz = { x: 0, z: 0 };
+
+// How far to push a hand at hp out of the ground or anything solid (into out); false = not touching.
+function handPush(hp, out) {
+  let top = hp.y < ARM.R ? 0 : -Infinity; // the ground
+  for (const c of world.colliders) {
+    if (c.off || c.top == null || c.top <= top) continue;
+    if (hp.y < c.top + ARM.R && hp.y > c.top - 0.15 && footDist(c, hp.x, hp.z) <= 0.02) top = c.top;
+  }
+  _xz.x = hp.x; _xz.z = hp.z;
+  resolveCollision(_xz, ARM.R, world.colliders.filter((c) => c.top == null || hp.y < c.top - 0.15), -1e9, 99);
+  const dx = _xz.x - hp.x, dz = _xz.z - hp.z, side = Math.hypot(dx, dz);
+  const up = top > -Infinity ? top + ARM.R - hp.y : Infinity;
+  if (side > 1e-5 && side < up) { out.set(dx, 0, dz); return true; }
+  if (up < Infinity) { out.set(0, up, 0); return true; }
+  return false;
+}
+
+// Returns true while a hand is holding you up (no gravity then).
+function updateArms(dt, still) {
+  const now = performance.now();
+  if (still || now - arms.t > 250) { for (const s of arms.h) s.on = false; arms.air.set(0, 0, 0); arms.vel.set(0, 0, 0); arms.touching = false; }
+  arms.t = now;
+  if (still) return false;
+  _shift.set(0, 0, 0);
+  let n = 0;
+  for (let i = 0; i < 2; i++) {
+    const h = i ? hands.right : hands.left, st = arms.h[i];
+    if (!h || !hasArm(i ? 'r' : 'l') || (holding.id && holding.hand === (i ? 'r' : 'l'))) { st.on = false; continue; } // that hand is carrying someone
+    h.grip.getWorldPosition(_ap);
+    if (st.on) {
+      _push.subVectors(_ap, st.anchor);
+      if (_push.dot(st.n) > ARM.RELEASE) st.on = false; // pulled away from the surface
+      else { _shift.sub(_push); n++; continue; }
+    }
+    if (handPush(_ap, _push)) {
+      st.on = true;
+      st.anchor.copy(_ap).add(_push);
+      st.n.copy(_push).normalize();
+      _shift.add(_push);
+      n++;
+      if (!arms.touching) haptic(0.15, 15);
+    }
+  }
+  if (n) {
+    _shift.divideScalar(n);
+    if (_shift.length() > ARM.MAX_STEP) _shift.setLength(ARM.MAX_STEP); // a tracking glitch, not a push
+    rig.position.add(_shift);
+    rig.updateMatrixWorld(true);
+    arms.vel.lerp(_push.copy(_shift).divideScalar(Math.max(dt, 1 / 120)), 1 - Math.exp(-dt * 25));
+    arms.air.set(0, 0, 0);
+    body.vy = 0;
+  } else {
+    if (arms.touching) { // just let go: fling
+      const mult = ARM.BOOST * (me.admin ? adminSpeed : 1) * (me.role === 'monster' ? 1.1 : 1) * (hasGear('speed') ? 1.2 : 1) * escape.speedMult();
+      _push.copy(arms.vel).multiplyScalar(mult);
+      const hs = Math.hypot(_push.x, _push.z), cap = ARM.MAX_V * mult;
+      if (hs > cap) { _push.x *= cap / hs; _push.z *= cap / hs; }
+      arms.air.set(_push.x, 0, _push.z);
+      body.vy = THREE.MathUtils.clamp(_push.y, -2, ARM.MAX_UP * Math.sqrt(mult));
+      if (body.vy > 0.5) body.grounded = false;
+    }
+    rig.position.x += arms.air.x * dt;
+    rig.position.z += arms.air.z * dt;
+    arms.air.multiplyScalar(Math.exp(-dt * (body.grounded ? 7 : 0.25))); // ground friction / a little air drag
+    arms.vel.set(0, 0, 0);
+  }
+  arms.touching = n > 0;
+  return arms.touching;
+}
+
 function updateBody(dt, presenting, caged, still) {
+  let armHold = false;
+  if (presenting && !body.hand) { armHold = updateArms(dt, still); if (armHold) body.climb = null; }
   let feet = rig.position.y;
   // --- VR: hanging on with one hand moves you so that hand stays put
   if (presenting && body.hand) {
@@ -1237,7 +1330,7 @@ function updateBody(dt, presenting, caged, still) {
     body.vy = 0;
     if (d - step < 0.02) body.mantle = null;
   } else {
-    if (!body.climb) { feet += body.vy * dt - 0.5 * GRAVITY * dt * dt; body.vy -= GRAVITY * dt; } // exact for any frame rate
+    if (!body.climb && !armHold) { feet += body.vy * dt - 0.5 * GRAVITY * dt * dt; body.vy -= GRAVITY * dt; } // exact for any frame rate
     // collisions (applied to the head, so real-world walking is blocked too)
     resolveCollision(p, HEAD_RADIUS, world.colliders, feet, head.y - rig.position.y); // crouch to fit through crawl tunnels
     if (caged) resolveCollision(p, HEAD_RADIUS, world.cageColliders, feet);
@@ -1415,7 +1508,7 @@ function partAt(r, x, y, z) {
   const rel = (y - r.g) / Math.max(0.5, r.head.y + 0.15 - r.g);
   if (rel > 0.78) return 'head';
   const side = (x - r.head.x) * Math.cos(r.yaw) - (z - r.head.z) * Math.sin(r.yaw) < 0 ? 'L' : 'R';
-  return (rel < 0.42 ? 'leg' : 'arm') + side;
+  return (rel < 0.42 && !r.avatar.legless ? 'leg' : 'arm') + side; // VR players have no legs
 }
 function toggleAdmin(onHand = false) {
   if (!me.admin) {
@@ -1825,7 +1918,7 @@ const r3 = (v) => [Math.round(v.x * 1000) / 1000, Math.round(v.y * 1000) / 1000,
 function sendState(now) {
   if (!me.id || now - lastSend < 66) return;
   lastSend = now;
-  net.send({ t: 's', p: r3(head), y: Math.round(headYaw * 1000) / 1000, l: r3(lPos), r: r3(rPos), f: flashOn ? 1 : 0, fd: r3(flashDir), g: Math.round(rig.position.y * 100) / 100 });
+  net.send({ t: 's', p: r3(head), y: Math.round(headYaw * 1000) / 1000, l: r3(lPos), r: r3(rPos), f: flashOn ? 1 : 0, fd: r3(flashDir), g: Math.round(rig.position.y * 100) / 100, v: renderer.xr.isPresenting ? 1 : 0 });
 }
 
 // Preview options for screenshots/testing: ?dusk=0.8  ?cam=x,z,yaw,pitch (before joining)
@@ -1835,7 +1928,7 @@ const preview = {
   cam: qs.has('cam') ? qs.get('cam').split(',').map(Number) : null,
 };
 
-if (qs.has('debug')) window.__hp = { touch, paint, gore, adminPanel, adminAct, toggleAdmin, get adminSpeed() { return adminSpeed; }, get carry() { return carry; }, get holding() { return holding; }, get flight() { return flight; }, escape, partAt, tag: (id, part) => net.send({ t: 'tag', id, part }), fxCount: () => fx.live.length, get limbs() { return me.limbs; }, menu, menuClick, toggleMenu, vote, loadMap, get world() { return world; }, get look() { return look; }, get myVote() { return myVote; }, voice, roleItems, radar, st: () => ({ myFrozenUntil, myBlindUntil, myCloakUntil, flashOn, now: performance.now() }), shop, wallet, useItem, shopClick, fx, items, grabOrDrop, grabTarget, teleport, me, rig, camera, head, renderer, game, useRadar, scoreboard, body, keys, remotes, toggleFlash: (on) => { flashOn = on; } };
+if (qs.has('debug')) window.__hp = { arms, updateArms, handPush, hands, myAvatar, vrBody, touch, paint, gore, adminPanel, adminAct, toggleAdmin, get adminSpeed() { return adminSpeed; }, get carry() { return carry; }, get holding() { return holding; }, get flight() { return flight; }, escape, partAt, tag: (id, part) => net.send({ t: 'tag', id, part }), fxCount: () => fx.live.length, get limbs() { return me.limbs; }, menu, menuClick, toggleMenu, vote, loadMap, get world() { return world; }, get look() { return look; }, get myVote() { return myVote; }, voice, roleItems, radar, st: () => ({ myFrozenUntil, myBlindUntil, myCloakUntil, flashOn, now: performance.now() }), shop, wallet, useItem, shopClick, fx, items, grabOrDrop, grabTarget, teleport, me, rig, camera, head, renderer, game, useRadar, scoreboard, body, keys, remotes, toggleFlash: (on) => { flashOn = on; } };
 
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {

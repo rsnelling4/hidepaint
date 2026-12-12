@@ -190,7 +190,7 @@ Everything is generated in code (no downloaded models or image files):
 ## Controls
 | | Quest controllers | Desktop (for testing) |
 |---|---|---|
-| Move | Left stick | WASD |
+| Move | Your arms: touch the ground or a wall, push off, let go to fling yourself (no legs in VR) | WASD |
 | Sprint (needs speed boots; short burst, then recharges) | Swing your arms while moving | Hold Shift |
 | Turn | Right stick (snap) | Mouse (click to capture) |
 | Crouch / hide in bushes | Crouch in real life | Hold C |

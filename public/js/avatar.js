@@ -96,7 +96,20 @@ export const eyeMat = withLighting(new THREE.MeshBasicMaterial({ vertexColors: t
 // Limbs: unit-length (y 0..1) tubes, stretched between joints each frame.
 const armGeo = atlas(new THREE.CylinderGeometry(0.045, 0.055, 1, 8, 1, true).translate(0, 0.5, 0), PAINT_RECTS.arms);
 const legGeo = atlas(new THREE.CylinderGeometry(0.06, 0.07, 1, 8, 1, true).translate(0, 0.5, 0), PAINT_RECTS.legs);
-const handGeo = atlas(new THREE.SphereGeometry(0.065, 12, 8).scale(1, 0.8, 1.2), PAINT_RECTS.arms);
+// Monkey hands: a palm, four curled fingers and a thumb on the inside (side -1 = left hand).
+// Fingers point forward (-z) so a hand turned to your facing reaches ahead.
+const makeHand = (side) => {
+  const parts = [new THREE.SphereGeometry(0.05, 10, 8).scale(1, 0.55, 1.05)];
+  for (let i = 0; i < 4; i++) {
+    const x = (i - 1.5) * 0.023, len = i === 0 || i === 3 ? 0.045 : 0.055;
+    parts.push(new THREE.CapsuleGeometry(0.0125, len, 3, 6).rotateX(Math.PI / 2 - 0.35)
+      .translate(x, -0.012, -0.05 - len / 2));
+  }
+  parts.push(new THREE.CapsuleGeometry(0.014, 0.04, 3, 6).rotateX(Math.PI / 2).rotateY(side * 0.9)
+    .translate(-side * 0.045, -0.008, -0.02));
+  return atlas(mergeGeometries(parts.map((g) => g.toNonIndexed())), PAINT_RECTS.arms);
+};
+const handGeos = [makeHand(-1), makeHand(1)];
 export const footGeo = atlas(new THREE.SphereGeometry(0.08, 12, 8).scale(1, 0.55, 1.5).translate(0, 0.045, -0.03), PAINT_RECTS.legs);
 const tailGeo = (() => {
   const curve = new THREE.CatmullRomCurve3([[0, 0, 0], [0, 0.02, 0.18], [0, 0.18, 0.36], [0, 0.42, 0.42], [0, 0.6, 0.32], [0, 0.6, 0.18], [0, 0.5, 0.15], [0, 0.45, 0.22]]
@@ -412,7 +425,7 @@ export class Avatar {
 
     // arms + hands live in root space (hands go where the real hands are)
     this.arms = [0, 1].map(() => pm(armGeo, this.root));
-    this.hands = [0, 1].map(() => pm(handGeo, this.root));
+    this.hands = [0, 1].map((i) => pm(handGeos[i], this.root));
 
     this.anim = { t: -1, px: 0, pz: 0, vx: 0, vz: 0, move: 0, phase: 0, blinkAt: 2 + Math.random() * 3, seed: Math.random() * 10 };
     // You never see your own body in first person - only your hands.
@@ -467,10 +480,17 @@ export class Avatar {
   setLimbs(mask = 15) {
     this.limbs = mask;
     for (let i = 0; i < 2; i++) {
-      const leg = !!(mask & (4 << i));
+      const leg = !!(mask & (4 << i)) && !this.legless;
       this.legs[i].visible = leg;
       this.feet[i].visible = leg;
     }
+  }
+  // VR players have no legs (they move with their arms); desktop / phone players do.
+  setLegless(on) {
+    on = !!on;
+    if (this.legless === on) return;
+    this.legless = on;
+    this.setLimbs(this.limbs == null ? 15 : this.limbs);
   }
   hasArm(i) { return this.limbs == null || !!(this.limbs & (1 << i)); }
 
@@ -534,7 +554,8 @@ export class Avatar {
 
     const m = this.role === 'monster', W = this.width;
     const h = Math.max(0.6, head.y - feet);           // eye height above the feet
-    const hip = Math.min(0.42, h * 0.28) * (m ? 1.1 : 1);
+    // no legs: the body hangs just under the head, like a big furry bell
+    const hip = this.legless ? Math.max(0.05, h - (m ? 0.75 : 0.62)) : Math.min(0.42, h * 0.28) * (m ? 1.1 : 1);
     const shoulder = h - 0.26 * (m ? 1.15 : 1);
     this.bodyGroup.position.set(head.x, feet, head.z);
     this.bodyGroup.rotation.y = yaw;

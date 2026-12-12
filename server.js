@@ -544,10 +544,10 @@ function tick() {
     }
     const ps = [];
     for (const p of room.players.values()) {
-      // [id, head xyz, yaw, left hand xyz, right hand xyz, flashlight on, flashlight dir xyz, feet height]
+      // [id, head xyz, yaw, left hand xyz, right hand xyz, flashlight on, flashlight dir xyz, feet height, in VR]
       ps.push([p.id, r2(p.pos[0]), r2(p.pos[1]), r2(p.pos[2]), r2(p.yaw),
         r2(p.l[0]), r2(p.l[1]), r2(p.l[2]), r2(p.r[0]), r2(p.r[1]), r2(p.r[2]),
-        p.flash ? 1 : 0, r2(p.fd[0]), r2(p.fd[1]), r2(p.fd[2]), r2(p.g)]);
+        p.flash ? 1 : 0, r2(p.fd[0]), r2(p.fd[1]), r2(p.fd[2]), r2(p.g), p.vr ? 1 : 0]);
     }
     // npc: the Backrooms monsters [x, z, yaw, state, speed]
     const npc = room.esc && room.phase === 'hunt' ? Escape.npcSnap(room) : undefined;
@@ -678,6 +678,7 @@ function handle(p, m) {
       if (isVec(m.fd)) p.fd = m.fd;
       if (isVec(m.r)) p.r = m.r;
       if (isNum(m.g)) p.g = Math.max(0, Math.min(12, m.g));
+      p.vr = m.v === 1; // VR players have no legs (they move with their arms)
       break;
     case 'paint': {
       const d = validPaint(m.d);
