@@ -7,6 +7,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { WebSocketServer } = require('ws');
+const crypto = require('crypto');
 const Escape = require('./escape.js');
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -135,6 +136,18 @@ const isVec = (a) => Array.isArray(a) && a.length === 3 && a.every(isNum);
 const r2 = (v) => Math.round(v * 100) / 100;
 const dist2D = (a, b) => Math.hypot(a[0] - b[0], a[2] - b[2]);
 const cleanName = (s) => String(s || '').replace(/[^\w \-.!?']/g, '').trim().slice(0, 16) || 'Player';
+// ---------------------------------------------------------------- admin
+// Only one name can be admin, and only with the secret password (ADMIN_KEY, set
+// on the host, never in the code). Anyone else using that name gets renamed.
+// No ADMIN_KEY set = nobody is admin.
+const ADMIN_NAME = (process.env.ADMIN_NAME || 'leolove565').toLowerCase();
+const ADMIN_KEY = process.env.ADMIN_KEY || '';
+const sha = (v) => crypto.createHash('sha256').update(String(v)).digest();
+const isAdminLogin = (name, key) => !!ADMIN_KEY && name.toLowerCase() === ADMIN_NAME && typeof key === 'string' && crypto.timingSafeEqual(sha(key), sha(ADMIN_KEY));
+// Banned players (by device token and by internet address). Kept in memory: a redeploy clears the list.
+const bans = new Map(); // ban id -> { name, token, ip, at }
+let nextBan = 1;
+const isBanned = (token, ip) => [...bans.values()].some((b) => (token && b.token === token) || (ip && b.ip === ip));
 const cleanRoom = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 20) || 'public';
 const validPaint = (d) => (typeof d === 'string' && d.startsWith('data:image/') && d.length < 150000 ? d : null);
 
@@ -559,6 +572,15 @@ function pickRoom(name) {
 }
 
 function join(ws, m) {
+  const token = typeof m.token === 'string' && /^[a-z0-9]{8,40}$/.test(m.token) ? m.token : '';
+  let name = cleanName(m.name);
+  const admin = isAdminLogin(name, m.adminKey);
+  if (!admin && name.toLowerCase() === ADMIN_NAME) name = 'Player'; // that name is reserved for the admin
+  if (!admin && isBanned(token, ws.ip)) {
+    send(ws, { t: 'banned' });
+    ws.close();
+    return null;
+  }
   const room = pickRoom(cleanRoom(m.room));
   if (room.players.size >= CFG.MAX_PLAYERS) {
     send(ws, { t: 'full' });
@@ -567,13 +589,13 @@ function join(ws, m) {
   }
   const p = {
     id: nextId++, ws, room,
-    name: cleanName(m.name),
+    name, admin, ip: ws.ip,
     role: inRound(room) ? 'spectator' : 'lobby',
     look: cleanLook(m.look),
     pos: [0, 1.6, 0], yaw: 0, l: [0, 1, 0], r: [0, 1, 0],
     paint: validPaint(m.paint),
     lastTag: 0, score: 0, roundPts: 0, roundCoins: 0, playedRound: -1,
-    token: typeof m.token === 'string' && /^[a-z0-9]{8,40}$/.test(m.token) ? m.token : 'anon' + nextId,
+    token: token || 'anon' + nextId,
     limbs: ALL_LIMBS, ripSafeUntil: 0,
     coins: CFG.START_COINS, gear: new Set(), uses: {}, ready: false, cloakUntil: 0, frozenUntil: 0, blindUntil: 0,
     flash: false, fd: [0, 0, -1], // flashlight on + pointing direction
@@ -583,7 +605,9 @@ function join(ws, m) {
   };
   if (bank.has(p.token)) p.coins = bank.get(p.token);
   room.players.set(p.id, p);
-  send(ws, { t: 'welcome', id: p.id, room: room.name, cfg: CFG, shop: SHOP_ITEMS, map: room.map, seed: room.esc ? room.esc.seed : undefined });
+  send(ws, { t: 'welcome', id: p.id, room: room.name, cfg: CFG, shop: SHOP_ITEMS, map: room.map, seed: room.esc ? room.esc.seed : undefined, admin, name });
+  if (admin) adminInfo(p);
+  if (!admin && m.adminKey && cleanName(m.name).toLowerCase() === ADMIN_NAME) send(ws, { t: 'event', kind: 'deny', msg: 'Wrong admin password' });
   wallet(p);
   for (const o of room.players.values()) {
     if (o === p) continue;
@@ -597,6 +621,32 @@ function join(ws, m) {
   broadcastGame(room);
   broadcast(room, { t: 'event', kind: 'join', msg: `${p.name} joined${p.role === 'spectator' ? ' (spectating until next round)' : ''}` });
   return p;
+}
+
+// The admin panel's list: players in the admin's room and everyone banned.
+function adminInfo(p) {
+  send(p.ws, { t: 'admin', players: [...p.room.players.values()].filter((o) => o !== p).map((o) => [o.id, o.name, o.role]),
+    bans: [...bans].map(([id, b]) => [id, b.name]) });
+}
+// Admin kill: the head comes off. In a round a hider becomes a ghost and a killed
+// monster ends the round; outside a round they get back up a moment later.
+function adminKill(room, admin, o) {
+  if (o.role === 'spectator') return;
+  release(room, o.id);
+  const vid = holdingWho(room, o.id);
+  if (vid) release(room, vid);
+  broadcast(room, { t: 'fx', kind: 'rip', id: o.id, part: 'head', from: admin.id, limbs: o.limbs });
+  broadcast(room, { t: 'event', kind: 'killed', id: o.id, msg: `${o.name} was killed by the admin` });
+  if (inRound(room) && o.role === 'hider') {
+    o.role = 'spectator';
+    dropHeld(o);
+    broadcastGame(room);
+    checkEnd(room);
+  } else if (inRound(room) && o.role === 'monster') {
+    endRound(room, 'hiders', `The admin killed the monster (${o.name})! Hiders win the round.`);
+  } else {
+    setTimeout(() => { if (room.players.get(o.id) === o) spawnPlayer(o, 'hider'); }, 1500);
+  }
 }
 
 // A hider is out: ghost until the next round, points + coins to the monster.
@@ -656,6 +706,26 @@ function handle(p, m) {
       }
       broadcast(room, { t: 'fx', kind: 'rip', id: target.id, part: 'head', from: p.id, limbs: target.limbs });
       catchHider(room, p, target, `${p.name} ripped off ${target.name}'s head! +${CFG.CATCH_PTS}`);
+      break;
+    }
+    // ---- admin panel (only for the admin)
+    case 'admin': {
+      if (!p.admin) break;
+      if (m.act === 'kill' || m.act === 'killall') {
+        const ids = m.act === 'killall' ? [...room.players.keys()].filter((id) => id !== p.id) : [m.id];
+        for (const id of ids) { const o = room.players.get(id); if (o && o !== p) adminKill(room, p, o); }
+      } else if (m.act === 'ban') {
+        const o = room.players.get(m.id);
+        if (o && o !== p && !o.admin) {
+          bans.set(nextBan++, { name: o.name, token: o.token.startsWith('anon') ? '' : o.token, ip: o.ip || '', at: now() });
+          broadcast(room, { t: 'event', kind: 'ban', msg: `${o.name} was banned` });
+          send(o.ws, { t: 'banned' });
+          o.ws.close();
+        }
+      } else if (m.act === 'unban') {
+        bans.delete(m.ban);
+      }
+      adminInfo(p);
       break;
     }
     // ---- the monster picks a hider up (VR: grip near them, desktop: G)
@@ -906,8 +976,9 @@ function leave(p) {
 }
 
 const wss = new WebSocketServer({ server, maxPayload: 256 * 1024 });
-wss.on('connection', (ws) => {
+wss.on('connection', (ws, req) => {
   let player = null;
+  ws.ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || (req.socket && req.socket.remoteAddress) || '';
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
   ws.on('message', (raw) => {

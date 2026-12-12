@@ -17,6 +17,7 @@ export class Net {
       if (fn) fn(m);
     };
     ws.onclose = () => {
+      if (this.stopped) return; // banned: don't come back
       if (this.handlers.close) this.handlers.close();
       setTimeout(() => this.connect(makeHello), 2000);
     };

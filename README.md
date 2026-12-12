@@ -228,6 +228,22 @@ Open the same link in the phone's browser and tap **Play on phone / tablet** (ho
 - **Menus, the shop and the paint booth**: tap where you want to click, and drag over the mannequin to paint. In the booth: FILL, BRUSH, and the two spin buttons.
 - The touch controls live in `public/js/touch.js`. They press the same keys the desktop controls use, so every game rule stays in `main.js`.
 
+## Admin panel
+Only the player named **leolove565** can be admin, and only with the admin password. The password is the
+`ADMIN_KEY` environment variable on the server (on Render: the service, then **Environment**, then add
+`ADMIN_KEY`). It is never in the code. With no `ADMIN_KEY` set, nobody is admin. Anyone else who types that
+name joins as "Player".
+
+- Type `leolove565` as your name on the start screen: an **Admin password** box appears. The password is
+  remembered on that device.
+- Open the panel with **Y + B together** (VR), **O** (desktop) or the **ADMIN** button (phone).
+- **Your speed**: 1x, 1.5x, 2x, 3x or 5x walking speed (just for you).
+- **KILL** one player, or **KILL EVERYONE ELSE**. Their head comes off. In a round a hider becomes a ghost,
+  and killing the monster ends the round (hiders win). In the lobby they get back up.
+- **BAN** a player: they're thrown out and can't join again (blocked by device and by internet address).
+  **UNBAN** lets them back in. The ban list is kept in memory, so a redeploy or restart clears it.
+  Banning by internet address also blocks anyone else on the same Wi-Fi.
+
 ## Run it locally
 ```bash
 npm install

@@ -57,6 +57,7 @@ const BAR_BTNS = [
   ['grenade', 'GRENADE', 'KeyT', 'tap'],
   ['cloak', 'CLOAK', 'KeyV', 'tap'],
   ['mic', 'MIC', 'KeyM', 'tap'],
+  ['admin', 'ADMIN', 'KeyO', 'tap'],
 ];
 
 export class TouchControls {
@@ -252,6 +253,7 @@ export class TouchControls {
     show('grenade', playing && s.gear.has('grenade'));
     show('cloak', playing && s.gear.has('cloak'));
     show('mic', s.voice);
+    show('admin', !!s.admin);
     this.btns.mic.classList.toggle('lit', !!s.micOn);
     if (this.pointerMode && this.crouch) { this.crouch = false; this.btns.crouch.classList.remove('lit'); this.key('keyup', 'KeyC'); }
   }

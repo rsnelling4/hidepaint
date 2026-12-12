@@ -17,6 +17,7 @@ import { Voice } from './voice.js';
 import { EscapeClient } from './escape.js';
 import { TouchControls, isTouchDevice } from './touch.js';
 import { Gore } from './gore.js';
+import { AdminPanel } from './admin.js';
 
 const $ = (id) => document.getElementById(id);
 const UP = new THREE.Vector3(0, 1, 0);
@@ -71,6 +72,8 @@ const inventory = new Inventory(camera);
 const scoreboard = new Scoreboard(camera);
 const shop = new Shop(scene);
 const fx = new Fx(scene);
+const adminPanel = new AdminPanel(scene); // only ever opens for the admin
+let adminSpeed = 1, adminListAt = 0;
 const gore = new Gore(scene); // bodies, bones and blood left behind until the round ends
 fx.onKeep = (o) => gore.items.push(o); // ripped-off limbs and heads stay where they land
 const escape = new EscapeClient(scene, sfx, fx, { send: (m) => net.send(m), flash: (t, ms) => flashMsg(t, ms), haptic: (a, b) => haptic(a, b) });
@@ -447,6 +450,9 @@ const lerpAngle = (a, b, t) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) 
 // ------------------------------------------------------------ networking
 net.on('welcome', (m) => {
   me.id = m.id;
+  me.admin = !!m.admin;
+  if (m.name) me.name = m.name;
+  if (me.admin) setTimeout(() => flashMsg(`Admin: ${renderer.xr.isPresenting ? 'press Y + B together' : touch.enabled ? 'ADMIN button' : 'press O'} for the admin panel`, 5000), 1500);
   if (m.cfg) cfg = m.cfg;
   if (m.shop) shopItems = m.shop;
   if (cfg.MAX_PLAYERS) game.max = cfg.MAX_PLAYERS;
@@ -456,6 +462,17 @@ net.on('welcome', (m) => {
 });
 net.on('look', (m) => getRemote(m.id).avatar.setLook(m.look));
 net.on('full', () => flashMsg('That room is full. Try another room name.', 8000));
+net.on('admin', (m) => { adminPanel.data = m; });
+net.on('banned', () => {
+  net.stopped = true;
+  me.id = null;
+  const s = renderer.xr.getSession();
+  if (s) s.end();
+  document.exitPointerLock && document.exitPointerLock();
+  touch.setEnabled(false);
+  $('overlay').classList.remove('hidden');
+  $('overlay').querySelector('.card').innerHTML = '<h1>Banned</h1><p class="tag">You have been banned from this game.</p>';
+});
 net.on('rtc', (m) => voice.signal(m.from, m.data));
 net.on('close', () => { me.id = null; voice.sync(null, []); flashMsg('Disconnected - reconnecting...', 5000); });
 
@@ -677,6 +694,7 @@ net.on('event', (m) => {
       flashMsg(isEscape() ? "The Stalker got you. You're a ghost now - watch the others." : "The monster ripped your head off! You're a ghost until the next round.", 6000);
     } else sfx.swipe();
   }
+  if (m.kind === 'killed' && m.id === me.id) { sfx.caught(); haptic(1, 500); flashMsg('The admin killed you!', 5000); }
   if (m.kind === 'key') {
     sfx.bonus();
     const d = world.doors && world.doors.find((q) => q.color === m.color);
@@ -760,6 +778,7 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'Space' && joined) e.preventDefault();
   if (!joined || e.repeat) return;
   if (e.code === 'KeyM') { toggleMute(); return; }
+  if (e.code === 'KeyO') { toggleAdmin(); return; } // admin panel (admin only)
   if (e.code === 'Tab') { e.preventDefault(); toggleMenu(); return; }
   // Lobby menu shop tab: 1-7 buy (or refund)
   if (menu.open) {
@@ -837,6 +856,13 @@ micBtn.addEventListener('click', async () => {
 });
 voice.alreadyAllowed().then((ok) => { if (ok && voicePref !== 'off') voice.startMic().then(updateMicButton); else updateMicButton(); });
 
+// The admin's name: typing it shows the admin password box (the server checks the password).
+const isAdminName = (n) => n.trim().toLowerCase() === 'leolove565';
+function showAdminRow() { $('adminRow').style.display = isAdminName($('name').value) ? 'block' : 'none'; }
+try { $('adminKey').value = localStorage.getItem('hp.adminKey') || ''; } catch { /* ignore */ }
+$('name').addEventListener('input', showAdminRow);
+showAdminRow();
+
 function join() {
   sfx.init();
   if (joined) return;
@@ -844,7 +870,9 @@ function join() {
   me.name = ($('name').value.trim() || 'Player').slice(0, 16);
   try { localStorage.setItem('hp.name', me.name); } catch { /* ignore */ }
   const room = $('room').value.trim() || 'public';
-  net.connect(() => ({ t: 'hello', name: me.name, room, paint: myAvatar.getPaint(), token, look }));
+  const adminKey = isAdminName(me.name) ? $('adminKey').value : undefined;
+  if (adminKey) { try { localStorage.setItem('hp.adminKey', adminKey); } catch { /* ignore */ } }
+  net.connect(() => ({ t: 'hello', name: me.name, room, paint: myAvatar.getPaint(), token, look, adminKey }));
 }
 
 if (isTouchDevice()) $('play').textContent = 'Play on phone / tablet';
@@ -898,12 +926,13 @@ vrBtn.addEventListener('click', async () => {
 });
 
 // ------------------------------------------------------------ input
-const inp = { mx: 0, my: 0, turn: 0, snap: 0, trigger: false, triggerEdge: false, paintEdge: false, fillEdge: false, gripL: false, gripR: false, gripLHeld: false, gripRHeld: false, flashEdge: false, radarEdge: false, jump: false, jumpEdge: false, cycleEdge: false, muteEdge: false };
+const inp = { adminEdge: false, mx: 0, my: 0, turn: 0, snap: 0, trigger: false, triggerEdge: false, paintEdge: false, fillEdge: false, gripL: false, gripR: false, gripLHeld: false, gripRHeld: false, flashEdge: false, radarEdge: false, jump: false, jumpEdge: false, cycleEdge: false, muteEdge: false };
 const stickHold = { down: false, at: 0, long: false };
 const prev = {};
 const edge = (name, val) => { const e = val && !prev[name]; prev[name] = val; return e; };
 
 function readInput() {
+  let yBtn = false, bBtn = false;
   let mx = 0, my = 0, turn = 0, trig = false, paintBtn = false, fillBtn = false, gripL = false, gripR = false, flashBtn = false, radarBtn = false, jumpBtn = false, cycleBtn = false;
   const session = renderer.xr.getSession();
   if (session) {
@@ -917,6 +946,7 @@ function readInput() {
         gripL = btn(1);
         flashBtn = btn(0);             // left trigger = flashlight
         paintBtn = paintBtn || btn(5); // Y
+        yBtn = btn(5);
         fillBtn = fillBtn || btn(4);   // X
         radarBtn = btn(4);             // X = radar (monster)
         cycleBtn = btn(3);             // left stick click = pick which item the right trigger uses
@@ -925,6 +955,7 @@ function readInput() {
         trig = btn(0);
         gripR = btn(1);
         paintBtn = paintBtn || btn(5); // B
+        bBtn = btn(5);
         fillBtn = fillBtn || btn(4);   // A
         jumpBtn = btn(4) || btn(3);    // A or right stick click = jump
       }
@@ -945,6 +976,7 @@ function readInput() {
     jumpBtn = keys.has('Space') || jumpTapped; // tap = jump, hold against a ladder/crate/tree = climb
     jumpTapped = false;
   }
+  inp.adminEdge = edge('admin', yBtn && bBtn); // VR: Y + B together = admin panel
   if (paint.active) jumpBtn = false; // A = fill in the paint booth
   if (Math.hypot(mx, my) < 0.15) { mx = 0; my = 0; }
   inp.mx = mx; inp.my = my; inp.turn = turn;
@@ -1041,6 +1073,7 @@ function updateLocal(dt) {
     if (menu.open || (menuAllowed() && presenting)) toggleMenu(); // VR: X opens the lobby menu
     else useRadar();
   }
+  if (inp.adminEdge && joined) toggleAdmin();
   // VR: left stick click picks an item, right trigger uses it
   if (presenting && inp.cycleEdge && joined) cycleItem();
   if (inp.muteEdge && joined) toggleMute();
@@ -1070,7 +1103,7 @@ function updateLocal(dt) {
   if (!carried) updateSprint(dt, presenting, moving);
   if (moving) {
     const legPenalty = me.role === 'hider' ? [0.45, 0.72, 1][legsLeft()] : 1; // hopping on one leg / dragging yourself
-    const speed = (me.role === 'monster' ? SPEED.monster : SPEED.hider) * sprint.mult * (body.climb ? 0.5 : 1) * legPenalty * escape.speedMult();
+    const speed = (me.admin ? adminSpeed : 1) * (me.role === 'monster' ? SPEED.monster : SPEED.hider) * sprint.mult * (body.climb ? 0.5 : 1) * legPenalty * escape.speedMult();
     moveFwd.set(fwd.x, 0, fwd.z).normalize();
     moveRight.set(-moveFwd.z, 0, moveFwd.x);
     rig.position.addScaledVector(moveFwd, -inp.my * speed * dt);
@@ -1369,7 +1402,42 @@ function partAt(r, x, y, z) {
   const side = (x - r.head.x) * Math.cos(r.yaw) - (z - r.head.z) * Math.sin(r.yaw) < 0 ? 'L' : 'R';
   return (rel < 0.42 ? 'leg' : 'arm') + side;
 }
+function toggleAdmin() {
+  if (!me.admin) return;
+  if (adminPanel.open) { adminPanel.hide(); sfx.click(); return; }
+  if (paint.active && performance.now() - (paint.openedAt || 0) < 500) paint.close(); // Y+B also toggled the paint booth
+  menu.hide();
+  updateHead();
+  adminPanel.show(head, fwd, touch.enabled ? 0.75 : 0.95);
+  net.send({ t: 'admin', act: 'list' });
+  adminListAt = performance.now();
+  sfx.pick();
+}
+function adminAct(a) {
+  sfx.click();
+  if (a.act === 'close') { adminPanel.hide(); return; }
+  if (a.act === 'speed') { adminSpeed = a.speed; flashMsg(`Speed ${a.speed}x`, 1500); return; }
+  net.send({ t: 'admin', act: a.act, id: a.id, ban: a.ban });
+  if (a.act === 'killall') flashMsg('Killed everyone else', 2000);
+}
 function updateInteraction(now) {
+  if (adminPanel.open) {
+    if (!me.admin) { adminPanel.hide(); return; }
+    const src = aimRay();
+    const presenting = renderer.xr.isPresenting;
+    adminPanel.hover = src ? adminPanel.pick(raycaster) : null;
+    if (presenting && src && src !== camera) {
+      if (laser.parent !== src) src.add(laser);
+      const hit = raycaster.intersectObject(adminPanel.mesh, false)[0];
+      laser.scale.z = hit ? hit.distance : 3;
+      laser.material.color.set(0xffd34d);
+      laser.visible = true;
+    } else laser.visible = false;
+    if (inp.triggerEdge && adminPanel.hover) adminAct(adminPanel.hover);
+    if (now - adminListAt > 2000) { adminListAt = now; net.send({ t: 'admin', act: 'list' }); }
+    if (adminPanel.open) adminPanel.draw({ speed: adminSpeed, note: now < flash.until ? flash.text : '' });
+    return;
+  }
   if (autoMenu && menuAllowed() && world.id === LOBBY && !menu.open) { autoMenu = false; toggleMenu('map'); }
   if (menu.open) {
     const src = aimRay();
@@ -1629,10 +1697,10 @@ function voiceInfo(id) {
 function updateTouch() {
   if (!touch.enabled) return;
   touch.update({
-    paint: paint.active, shop: shop.open, menu: menu.open, menuAllowed: menuAllowed(), role: me.role, gear: inRound() ? wallet.gear : new Set(),
+    paint: paint.active, shop: shop.open, menu: menu.open || adminPanel.open, menuAllowed: menuAllowed(), role: me.role, gear: inRound() ? wallet.gear : new Set(),
     speed: hasGear('speed') && me.role !== 'spectator', flash: hasGear('flash') && me.role !== 'spectator', flashOn,
     canGrab: !!me.id && (me.role === 'monster' ? !!holding.id || !!pickupTarget('r', false) : !!items.heldBy(me.id) || !!grabTarget()),
-    holding: !!holding.id,
+    holding: !!holding.id, admin: me.admin,
     voice: voice.supported, micOn: !!voice.track && !voice.muted,
   });
   $('crosshair').style.display = !touch.pointerMode && joined ? 'block' : 'none';
@@ -1746,7 +1814,7 @@ const preview = {
   cam: qs.has('cam') ? qs.get('cam').split(',').map(Number) : null,
 };
 
-if (qs.has('debug')) window.__hp = { touch, paint, gore, get carry() { return carry; }, get holding() { return holding; }, get flight() { return flight; }, escape, partAt, tag: (id, part) => net.send({ t: 'tag', id, part }), fxCount: () => fx.live.length, get limbs() { return me.limbs; }, menu, menuClick, toggleMenu, vote, loadMap, get world() { return world; }, get look() { return look; }, get myVote() { return myVote; }, voice, roleItems, radar, st: () => ({ myFrozenUntil, myBlindUntil, myCloakUntil, flashOn, now: performance.now() }), shop, wallet, useItem, shopClick, fx, items, grabOrDrop, grabTarget, teleport, me, rig, camera, head, renderer, game, useRadar, scoreboard, body, keys, remotes, toggleFlash: (on) => { flashOn = on; } };
+if (qs.has('debug')) window.__hp = { touch, paint, gore, adminPanel, adminAct, toggleAdmin, get adminSpeed() { return adminSpeed; }, get carry() { return carry; }, get holding() { return holding; }, get flight() { return flight; }, escape, partAt, tag: (id, part) => net.send({ t: 'tag', id, part }), fxCount: () => fx.live.length, get limbs() { return me.limbs; }, menu, menuClick, toggleMenu, vote, loadMap, get world() { return world; }, get look() { return look; }, get myVote() { return myVote; }, voice, roleItems, radar, st: () => ({ myFrozenUntil, myBlindUntil, myCloakUntil, flashOn, now: performance.now() }), shop, wallet, useItem, shopClick, fx, items, grabOrDrop, grabTarget, teleport, me, rig, camera, head, renderer, game, useRadar, scoreboard, body, keys, remotes, toggleFlash: (on) => { flashOn = on; } };
 
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {

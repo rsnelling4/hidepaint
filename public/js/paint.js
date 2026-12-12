@@ -130,6 +130,7 @@ export class PaintMode {
   setLook(look) { this.figure.userData.setLook(look); }
 
   open(head, yaw) {
+    this.openedAt = performance.now();
     const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
     this.group.position.set(head.x + fx * 1.3, 0, head.z + fz * 1.3);
     this.group.rotation.y = yaw + Math.PI;
