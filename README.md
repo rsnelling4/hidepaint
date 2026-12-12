@@ -197,6 +197,10 @@ Everything is generated in code (no downloaded models or image files):
 | Brush size (in paint booth) | Grip | B |
 | Spin mannequin | Right stick | Q / E |
 | Grab / rip (monster) | Touch a hider's head or limb with your hand | Aim at a head or limb and click within 2 m |
+| Pick a hider up (monster) | Grip with a hand on them | G when they're right in front of you |
+| Throw them (into a wall = caught) | Swing and let go of grip | G again (throws where you look) |
+| Rip a carried hider's head off | Grab their head with your other hand and pull | 6 |
+| Struggle free (hider, when carried) | Swing your arms, wiggle the stick, press A | Wiggle WASD, mash Space |
 | Flashlight on/off | Left trigger | F (outside the paint booth) |
 | Lobby menu (map vote, shop, look) | X | Tab |
 | Vote for a map | Stand on its glowing pad in the lobby | same |
@@ -214,7 +218,7 @@ Your paint job is saved on your device and shown to other players.
 Open the same link in the phone's browser and tap **Play on phone / tablet** (hold the device sideways; it goes full screen where the browser allows).
 - **Move**: put your left thumb down anywhere on the left side and drag (floating joystick).
 - **Look**: drag on the right side.
-- **Buttons**: JUMP (hold against ladders/crates/trees to climb), RUN (with speed boots), DUCK (toggle), GRAB (shows when a prop is in reach), CATCH (monster; a quick tap on the screen works too).
+- **Buttons**: JUMP (hold against ladders/crates/trees to climb), RUN (with speed boots), DUCK (toggle), GRAB (shows when a prop is in reach; the monster uses it to pick hiders up, then it becomes THROW, and HEAD rips their head off), CATCH (monster; a quick tap on the screen works too).
 - **Top bar**: MENU, PAINT, LIGHT, RADAR / FREEZE / GRENADE / CLOAK (when bought), READY (shop), MIC. Only the buttons you can use right now are shown.
 - **Menus, the shop and the paint booth**: tap where you want to click, and drag over the mannequin to paint. In the booth: FILL, BRUSH, and the two spin buttons.
 - The touch controls live in `public/js/touch.js`. They press the same keys the desktop controls use, so every game rule stays in `main.js`.

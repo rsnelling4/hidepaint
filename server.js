@@ -40,7 +40,9 @@ const CFG = {
   COIN_SWEEP: 30,                // monster caught everyone
   COIN_PLAY: 10,                 // everyone who played the round
   COIN_RIP: 5,                   // monster, per limb ripped off
-  RIP_SAFE_MS: 1500,             // after losing a limb, a hider can't be grabbed again for this long (time to run)
+  RIP_SAFE_MS: 1500,
+  // ---- the monster picks hiders up: carry them, throw them (into a wall = caught) or pull their head off
+  PICKUP_RANGE: 2.3, HOLD_MAX_MS: 12000, STRUGGLE_MIN_MS: 1200, FREE_SAFE_MS: 2000, THROW_MAX: 16, THROW_WINDOW_MS: 3500,             // after losing a limb, a hider can't be grabbed again for this long (time to run)
   FREEZE_MS: 3000, FREEZE_RANGE: 22,
   BLIND_MS: 4000, BLIND_RADIUS: 6, GRENADE_RANGE: 11, GRENADE_FUSE: 900,
   CLOAK_MS: 10000,
@@ -222,6 +224,20 @@ function dropHeld(p, send = true) {
   Object.assign(it, { x: p.pos[0], z: p.pos[2], holder: null, placedBy: null });
   if (send) broadcast(p.room, itemsMsg(p.room));
 }
+
+// ---------------------------------------------------------------- carrying hiders
+// room.holds: victim id -> { by: monster id, hand: 'l' | 'r', at: time picked up }
+function holdOf(room, id) { return room.holds && room.holds.get(id); }
+function holdingWho(room, monsterId) {
+  if (room.holds) for (const [vid, h] of room.holds) if (h.by === monsterId) return vid;
+  return 0;
+}
+// Let go of a carried hider. how: 'drop' (fell out of your hands), 'free' (they struggled loose)
+function release(room, victimId, how = 'drop') {
+  if (!room.holds || !room.holds.delete(victimId)) return;
+  broadcast(room, { t: 'fx', kind: 'release', id: victimId, how });
+}
+function releaseAll(room) { if (room.holds) for (const id of [...room.holds.keys()]) release(room, id); }
 
 const inRound = (room) => room.phase === 'shop' || room.phase === 'hide' || room.phase === 'hunt';
 // You can shop in the pre-round shop, and also in the lobby / countdown before a round.
@@ -502,6 +518,17 @@ function tick() {
   for (const room of rooms.values()) {
     updateRoom(room);
     if (room.esc && rooms.get(room.name) === room) Escape.tick(room, api, TICK_MS / 1000);
+    // carried hiders: let go when the hunt is over, someone changed role, they drifted apart or it took too long
+    if (room.holds && room.holds.size) {
+      for (const [vid, h] of [...room.holds]) {
+        const v = room.players.get(vid), mon = room.players.get(h.by);
+        if (room.phase !== 'hunt' || !v || !mon || v.role !== 'hider' || mon.role !== 'monster'
+          || dist2D(v.pos, mon.pos) > 5 || now() - h.at > CFG.HOLD_MAX_MS) {
+          if (v && now() - h.at > CFG.HOLD_MAX_MS) v.ripSafeUntil = now() + CFG.FREE_SAFE_MS;
+          release(room, vid);
+        }
+      }
+    }
     const ps = [];
     for (const p of room.players.values()) {
       // [id, head xyz, yaw, left hand xyz, right hand xyz, flashlight on, flashlight dir xyz, feet height]
@@ -511,7 +538,9 @@ function tick() {
     }
     // npc: the Backrooms monsters [x, z, yaw, state, speed]
     const npc = room.esc && room.phase === 'hunt' ? Escape.npcSnap(room) : undefined;
-    if (ps.length) broadcast(room, { t: 'snap', ps, npc });
+    // hold: who is being carried [victim id, monster id, hand]
+    const hold = room.holds && room.holds.size ? [...room.holds].map(([vid, h]) => [vid, h.by, h.hand]) : undefined;
+    if (ps.length) broadcast(room, { t: 'snap', ps, npc, hold });
     if (now() - room.lastGameSend > 1000) broadcastGame(room);
   }
 }
@@ -570,6 +599,19 @@ function join(ws, m) {
   return p;
 }
 
+// A hider is out: ghost until the next round, points + coins to the monster.
+function catchHider(room, p, target, msg) {
+  target.role = 'spectator'; // caught: watch the rest of the round as a ghost (only ever 1 monster)
+  release(room, target.id);
+  target.thrownUntil = 0;
+  dropHeld(target);
+  award(p, CFG.CATCH_PTS);
+  coin(p, CFG.COIN_CATCH, 'catch');
+  broadcast(room, { t: 'event', kind: 'caught', id: target.id, msg });
+  broadcastGame(room);
+  if (!checkMatch(room)) checkEnd(room);
+}
+
 function handle(p, m) {
   const room = p.room;
   switch (m.t) {
@@ -613,13 +655,54 @@ function handle(p, m) {
         break;
       }
       broadcast(room, { t: 'fx', kind: 'rip', id: target.id, part: 'head', from: p.id, limbs: target.limbs });
-      target.role = 'spectator'; // caught: watch the rest of the round as a ghost (only ever 1 monster)
+      catchHider(room, p, target, `${p.name} ripped off ${target.name}'s head! +${CFG.CATCH_PTS}`);
+      break;
+    }
+    // ---- the monster picks a hider up (VR: grip near them, desktop: G)
+    case 'pickup': {
+      if (room.phase !== 'hunt' || p.role !== 'monster' || room.esc) break;
+      if (now() < p.frozenUntil || now() < p.blindUntil || holdingWho(room, p.id)) break;
+      const target = room.players.get(m.id);
+      if (!target || target.role !== 'hider' || holdOf(room, target.id)) break;
+      if (now() < target.stealthUntil || now() < target.cloakUntil) break;
+      if (dist2D(p.pos, target.pos) > CFG.PICKUP_RANGE || Math.abs(p.pos[1] - target.pos[1]) > CFG.TAG_RANGE) break;
+      if (!room.holds) room.holds = new Map();
+      room.holds.set(target.id, { by: p.id, hand: m.hand === 'l' ? 'l' : 'r', at: now() });
+      target.thrownUntil = 0;
       dropHeld(target);
-      award(p, CFG.CATCH_PTS);
-      coin(p, CFG.COIN_CATCH, 'catch');
-      broadcast(room, { t: 'event', kind: 'caught', id: target.id, msg: `${p.name} ripped off ${target.name}'s head! +${CFG.CATCH_PTS}` });
-      broadcastGame(room);
-      if (!checkMatch(room)) checkEnd(room);
+      broadcast(room, { t: 'fx', kind: 'pickup', id: target.id, by: p.id, hand: m.hand === 'l' ? 'l' : 'r' });
+      broadcast(room, { t: 'event', kind: 'pickup', id: target.id, msg: `${p.name} grabbed ${target.name}! Struggle to get free!` });
+      break;
+    }
+    // ---- a carried hider wriggled loose: a moment of safety to run
+    case 'struggle': {
+      const h = holdOf(room, p.id);
+      if (!h || now() - h.at < CFG.STRUGGLE_MIN_MS) break;
+      p.ripSafeUntil = now() + CFG.FREE_SAFE_MS;
+      release(room, p.id, 'free');
+      broadcast(room, { t: 'event', kind: 'free', id: p.id, msg: `${p.name} broke free! RUN!` });
+      break;
+    }
+    // ---- the monster throws (or just drops) whoever it is carrying
+    case 'throw': {
+      const vid = holdingWho(room, p.id);
+      if (!vid) break;
+      let v = isVec(m.v) ? m.v.map(Number) : [0, 0, 0];
+      const sp = Math.hypot(...v);
+      if (sp > CFG.THROW_MAX) v = v.map((c) => c * CFG.THROW_MAX / sp);
+      room.holds.delete(vid);
+      const target = room.players.get(vid);
+      if (target) target.thrownUntil = now() + CFG.THROW_WINDOW_MS;
+      broadcast(room, { t: 'fx', kind: 'thrown', id: vid, by: p.id, v: v.map(r2) });
+      break;
+    }
+    // ---- a thrown hider hit a wall hard: caught
+    case 'splat': {
+      if (room.phase !== 'hunt' || p.role !== 'hider' || !(now() < p.thrownUntil)) break;
+      p.thrownUntil = 0;
+      const mon = [...room.players.values()].find((o) => o.role === 'monster');
+      broadcast(room, { t: 'fx', kind: 'splat', id: p.id, at: isVec(m.at) ? m.at.map(r2) : p.pos });
+      if (mon) catchHider(room, mon, p, `${mon.name} threw ${p.name} into a wall! +${CFG.CATCH_PTS}`);
       break;
     }
     case 'radar': {
@@ -728,6 +811,8 @@ function handle(p, m) {
           && now() >= target.stealthUntil && !(p.role === 'monster' && now() < target.cloakUntil)) {
           target.frozenUntil = now() + CFG.FREEZE_MS;
           hit = target.id;
+          const vid = holdingWho(room, target.id); // frozen monster drops whoever it was carrying
+          if (vid) { release(room, vid); const o = room.players.get(vid); if (o) o.ripSafeUntil = now() + CFG.FREE_SAFE_MS; }
         }
         const to = isVec(m.to) ? m.to.map(r2) : p.pos;
         broadcast(room, { t: 'fx', kind: 'zap', from: p.id, to, hit, ms: CFG.FREEZE_MS });
@@ -746,6 +831,8 @@ function handle(p, m) {
             if (o.role === 'monster' && Math.hypot(o.pos[0] - x, o.pos[2] - z) <= CFG.BLIND_RADIUS) {
               o.blindUntil = now() + CFG.BLIND_MS;
               ids.push(o.id);
+              const vid = holdingWho(room, o.id); // blinded: lets go
+              if (vid) { release(room, vid); const v = room.players.get(vid); if (v) v.ripSafeUntil = now() + CFG.FREE_SAFE_MS; }
             }
           }
           const npcs = Escape.blindNpcs(room, x, z, CFG.BLIND_RADIUS, CFG.BLIND_MS);
@@ -800,6 +887,9 @@ function handle(p, m) {
 function leave(p) {
   const room = p.room;
   dropHeld(p, false);
+  release(room, p.id);
+  const vid = holdingWho(room, p.id);
+  if (vid) release(room, vid);
   for (const it of room.items) if (it.placedBy === p.id) it.placedBy = null;
   room.players.delete(p.id);
   room.votes.delete(p.id);
