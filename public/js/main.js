@@ -38,7 +38,18 @@ camera.position.set(0, 1.6, 0);
 const rig = new THREE.Group(); // moving the rig moves the player
 // In VR your real head + hands sit a bit lower than in the room (a short, long-armed
 // monkey): hands hanging at your sides are near the ground, ready to push off it.
-const VR_DROP = 0.5;
+// How far down depends on how tall you are: your standing eye height is measured
+// as you play, and the floor is put about 10 cm under your hanging hands.
+const vrCal = { eye: 0 };
+function vrDrop(dt) {
+  const y = camera.position.y; // real eye height above your real floor
+  if (y > 0.5) {
+    if (y > vrCal.eye) vrCal.eye = y;                          // stood up taller
+    else vrCal.eye += (y - vrCal.eye) * Math.min(1, dt * 0.05); // crouching barely changes it
+  }
+  const eye = vrCal.eye || 1.6;
+  return THREE.MathUtils.clamp(0.47 * eye - 0.1, 0.25, 0.95); // hands hang at ~47% of eye height
+}
 const vrBody = new THREE.Group();
 rig.add(vrBody);
 vrBody.add(camera);
@@ -917,6 +928,8 @@ vrBtn.addEventListener('click', async () => {
   try {
     const session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'bounded-floor'] });
     await renderer.xr.setSession(session);
+    vrCal.eye = 0; // measure this player's height again
+    setTimeout(() => flashMsg('Move with your arms: put your hands on the ground and push off', 6000), 1500);
     camera.rotation.set(0, 0, 0);
     pitch = 0;
     $('overlay').classList.add('hidden');
@@ -1069,7 +1082,7 @@ function updateSprint(dt, presenting, moving) {
 
 function updateLocal(dt) {
   const presenting = renderer.xr.isPresenting;
-  vrBody.position.y = presenting ? -VR_DROP : 0;
+  vrBody.position.y = presenting ? -vrDrop(dt) : 0;
   rig.updateMatrixWorld(true);
   updateHead();
 
