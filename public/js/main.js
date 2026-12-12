@@ -15,6 +15,7 @@ import { Items, ITEM_INFO } from './items.js';
 import { Fx } from './fx.js';
 import { Voice } from './voice.js';
 import { EscapeClient } from './escape.js';
+import { TouchControls, isTouchDevice } from './touch.js';
 
 const $ = (id) => document.getElementById(id);
 const UP = new THREE.Vector3(0, 1, 0);
@@ -22,7 +23,7 @@ const HEAD_RADIUS = 0.3;
 
 // ------------------------------------------------------------ renderer & scene
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, isTouchDevice() ? 1.5 : 2)); // phones: fewer pixels, smoother frames
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.xr.enabled = true;
 renderer.xr.setReferenceSpaceType('local-floor');
@@ -522,6 +523,12 @@ let jumpTapped = false;
 let mouseHeld = false;
 let pitch = 0;
 let joined = false;
+// Phones / tablets: on-screen joystick, drag to look, buttons (see touch.js)
+const touch = new TouchControls((dx, dy) => {
+  rig.rotation.y -= dx;
+  pitch = THREE.MathUtils.clamp(pitch - dy, -1.4, 1.4);
+  camera.rotation.x = pitch;
+});
 window.addEventListener('keydown', (e) => {
   keys.add(e.code);
   if (e.code === 'Tab' && joined) e.preventDefault();
@@ -551,6 +558,7 @@ window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => { keys.clear(); mouseHeld = false; });
 renderer.domElement.addEventListener('mousedown', (e) => {
   if (e.button !== 0) return;
+  if (touch.enabled) return;
   if (joined && !renderer.xr.isPresenting && document.pointerLockElement !== renderer.domElement) {
     renderer.domElement.requestPointerLock();
     return;
@@ -614,11 +622,26 @@ function join() {
   net.connect(() => ({ t: 'hello', name: me.name, room, paint: myAvatar.getPaint(), token, look }));
 }
 
+if (isTouchDevice()) $('play').textContent = 'Play on phone / tablet';
 $('play').addEventListener('click', () => {
   join();
   $('overlay').classList.add('hidden');
+  if (isTouchDevice()) {
+    useTouch();
+    // full screen + sideways where the browser allows it (not on iPhone; the game shows a "turn sideways" note)
+    const el = document.documentElement;
+    const fs = el.requestFullscreen || el.webkitRequestFullscreen;
+    if (fs) Promise.resolve(fs.call(el)).then(() => screen.orientation && screen.orientation.lock && screen.orientation.lock('landscape')).catch(() => {});
+    return;
+  }
   renderer.domElement.requestPointerLock();
 });
+// a touchscreen laptop that started with the mouse: switch to touch controls on the first touch
+function useTouch() {
+  touch.setEnabled(true);
+  menu.dist = 0.82; shop.dist = 0.8; // panels closer: bigger on a small screen, easier to tap
+}
+window.addEventListener('touchstart', () => { if (joined && !touch.enabled && !renderer.xr.isPresenting) { useTouch(); document.exitPointerLock && document.exitPointerLock(); } }, { passive: true });
 
 const vrBtn = $('vr');
 if (navigator.xr) {
@@ -631,6 +654,7 @@ if (navigator.xr) {
 }
 vrBtn.addEventListener('click', async () => {
   join();
+  touch.setEnabled(false);
   try {
     const session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'bounded-floor'] });
     await renderer.xr.setSession(session);
@@ -686,7 +710,8 @@ function readInput() {
     if (keys.has('KeyA') || keys.has('ArrowLeft')) mx -= 1;
     if (keys.has('KeyD') || keys.has('ArrowRight')) mx += 1;
     turn = (keys.has('KeyE') ? 1 : 0) - (keys.has('KeyQ') ? 1 : 0);
-    trig = mouseHeld;
+    trig = mouseHeld || touch.trigger;
+    if (touch.enabled && (touch.mx || touch.my)) { mx = touch.mx; my = touch.my; }
     paintBtn = keys.has('KeyP');
     fillBtn = keys.has('KeyF');
     flashBtn = keys.has('KeyF'); // F = fill in the paint booth, flashlight otherwise
@@ -1065,7 +1090,7 @@ function aimRay() {
     raycaster.ray.direction.set(0, 0, -1).transformDirection(h.ray.matrixWorld);
     return h.ray;
   }
-  raycaster.setFromCamera(screenCentre, camera);
+  raycaster.setFromCamera(touch.aim || screenCentre, camera); // touch: aim where the finger is
   return camera;
 }
 
@@ -1246,8 +1271,8 @@ function updateHud(now) {
   else {
     switch (game.phase) {
       case 'lobby':
-        lines.push(`${game.total} player${game.total === 1 ? '' : 's'} here · need ${game.min} to start · max ${game.max}`);
-        lines.push(`Vote: stand on a map pad · Menu (vote, shop, look): ${renderer.xr.isPresenting ? 'X' : 'Tab'}`);
+        lines.push(`${game.total} player${game.total === 1 ? '' : 's'} here Â· need ${game.min} to start Â· max ${game.max}`);
+        lines.push(`Vote: stand on a map pad Â· Menu (vote, shop, look): ${renderer.xr.isPresenting ? 'X' : 'Tab'}`);
         lines.push(renderer.xr.isPresenting ? 'Paint your camo: Y / B' : 'Paint your camo: P');
         lines.push(renderer.xr.isPresenting ? 'Jump: A. Climb: grip ladders, crates, trees + pull' : 'Jump: Space. Climb: hold Space at ladders, crates, trees');
         break;
@@ -1259,13 +1284,13 @@ function updateHud(now) {
         } else {
           lines.push(`Round starts in ${secs(left)}`);
           lines.push(`Paint up! (${renderer.xr.isPresenting ? 'Y or B' : 'P'})`);
-          lines.push(`${wallet.coins} coins · shop now: ${renderer.xr.isPresenting ? 'X' : 'Tab'}`);
+          lines.push(`${wallet.coins} coins Â· shop now: ${renderer.xr.isPresenting ? 'X' : 'Tab'}`);
         }
         break;
       case 'shop':
         if (me.role === 'spectator') { lines.push('Players are shopping...'); break; }
-        lines.push(`SHOP - ${wallet.coins} coins · closes in ${secs(left)}`);
-        lines.push(renderer.xr.isPresenting ? 'Point + trigger to buy · Ready when done' : 'Click or press 1-7 to buy · Enter = Ready');
+        lines.push(`SHOP - ${wallet.coins} coins Â· closes in ${secs(left)}`);
+        lines.push(renderer.xr.isPresenting ? 'Point + trigger to buy Â· Ready when done' : 'Click or press 1-7 to buy Â· Enter = Ready');
         lines.push(`${game.ready} ready`);
         break;
       case 'hide':
@@ -1291,7 +1316,7 @@ function updateHud(now) {
           const st = escape.state || { out: [] };
           title = me.role === 'hider' ? 'ESCAPE THE BACKROOMS' : st.out.includes(me.id) ? 'YOU ESCAPED!' : 'CAUGHT';
           color = me.role === 'hider' ? '#f0d65a' : st.out.includes(me.id) ? '#7dff8a' : '#ff7a6a';
-          lines.push(`Time ${fmt(left)}   ·   ${game.hiders} inside   ·   ${st.out.length} escaped`);
+          lines.push(`Time ${fmt(left)}   Â·   ${game.hiders} inside   Â·   ${st.out.length} escaped`);
           if (me.role === 'hider') {
             lines.push(escape.objective());
             const lost = Object.keys(LIMB_BIT).filter((k) => !(me.limbs & LIMB_BIT[k]));
@@ -1314,7 +1339,7 @@ function updateHud(now) {
         } else lines.push('Caught - watching until the next round');
         if (now < myFrozenUntil) { title = `FROZEN ${((myFrozenUntil - now) / 1000).toFixed(1)}s`; color = '#9fe6ff'; }
         else if (now < myBlindUntil) { title = 'BLINDED!'; color = '#ffffff'; }
-        lines.push(`Score ${game.myScore} / ${game.target}   ·   Coins ${wallet.coins}`);
+        lines.push(`Score ${game.myScore} / ${game.target}   Â·   Coins ${wallet.coins}`);
         break;
       }
       case 'end':
@@ -1358,6 +1383,17 @@ function voiceInfo(id) {
   const vol = me.role === 'spectator' ? 1 : THREE.MathUtils.clamp((30 - d) / 15, 0, 1);
   return { x: r.head.x, y: r.head.y, z: r.head.z, vol };
 }
+function updateTouch() {
+  if (!touch.enabled) return;
+  touch.update({
+    paint: paint.active, shop: shop.open, menu: menu.open, menuAllowed: menuAllowed(), role: me.role, gear: inRound() ? wallet.gear : new Set(),
+    speed: hasGear('speed') && me.role !== 'spectator', flash: hasGear('flash') && me.role !== 'spectator', flashOn,
+    canGrab: !!me.id && (!!items.heldBy(me.id) || !!grabTarget()),
+    voice: voice.supported, micOn: !!voice.track && !voice.muted,
+  });
+  $('crosshair').style.display = !touch.pointerMode && joined ? 'block' : 'none';
+}
+
 function toggleMute() {
   if (!voice.track) {
     if (renderer.xr.isPresenting) { flashMsg('Voice is off - turn it on from the start screen before entering VR', 4000); return; }
@@ -1466,13 +1502,14 @@ const preview = {
   cam: qs.has('cam') ? qs.get('cam').split(',').map(Number) : null,
 };
 
-if (qs.has('debug')) window.__hp = { escape, partAt, tag: (id, part) => net.send({ t: 'tag', id, part }), fxCount: () => fx.live.length, get limbs() { return me.limbs; }, menu, menuClick, toggleMenu, vote, loadMap, get world() { return world; }, get look() { return look; }, get myVote() { return myVote; }, voice, roleItems, radar, st: () => ({ myFrozenUntil, myBlindUntil, myCloakUntil, flashOn, now: performance.now() }), shop, wallet, useItem, shopClick, fx, items, grabOrDrop, grabTarget, teleport, me, rig, camera, head, renderer, game, useRadar, scoreboard, body, keys, remotes, toggleFlash: (on) => { flashOn = on; } };
+if (qs.has('debug')) window.__hp = { touch, paint, escape, partAt, tag: (id, part) => net.send({ t: 'tag', id, part }), fxCount: () => fx.live.length, get limbs() { return me.limbs; }, menu, menuClick, toggleMenu, vote, loadMap, get world() { return world; }, get look() { return look; }, get myVote() { return myVote; }, voice, roleItems, radar, st: () => ({ myFrozenUntil, myBlindUntil, myCloakUntil, flashOn, now: performance.now() }), shop, wallet, useItem, shopClick, fx, items, grabOrDrop, grabTarget, teleport, me, rig, camera, head, renderer, game, useRadar, scoreboard, body, keys, remotes, toggleFlash: (on) => { flashOn = on; } };
 
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.1);
   const now = performance.now();
   readInput();
+  updateTouch();
   updateLocal(dt);
   updateRemotes(dt);
   updateInteraction(now);

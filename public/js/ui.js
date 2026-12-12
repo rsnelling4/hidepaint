@@ -267,7 +267,8 @@ export class Shop {
     const f = new THREE.Vector3(fwd.x, 0, fwd.z);
     if (f.lengthSq() < 1e-6) f.set(0, 0, -1);
     f.normalize();
-    this.mesh.position.set(head.x + f.x * 1.1, head.y - 0.15, head.z + f.z * 1.1);
+    const d = this.dist || 1.1; // closer on phones
+    this.mesh.position.set(head.x + f.x * d, head.y - 0.15, head.z + f.z * d);
     this.mesh.lookAt(head.x, head.y - 0.15, head.z);
     this.mesh.visible = true;
     this.key = '';

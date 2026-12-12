@@ -2,13 +2,15 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
   <title>Hide &amp; Paint - VR Monster Hide and Seek</title>
   <link rel="icon" href="icons/icon-192.png">
   <link rel="manifest" href="manifest.webmanifest">
   <meta name="theme-color" content="#1b2a1a">
   <style>
-    html, body { margin: 0; height: 100%; overflow: hidden; background: #000; font-family: system-ui, sans-serif; color: #fff; }
+    html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; -webkit-tap-highlight-color: transparent; background: #000; font-family: system-ui, sans-serif; color: #fff; }
     canvas { display: block; }
     #overlay {
       position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
@@ -76,6 +78,7 @@
         <p>Monster: touch a hider with your hands to catch them. Duck down in real life to hide in bushes and corn!</p>
         <p><b>Desktop controls:</b> WASD move, Shift = sprint (with speed boots), Space = jump (hold against ladders/crates/trees to climb), F = flashlight, R = radar, X = freeze gun, T = blind grenade, V = cloak (if bought), mouse look (click to capture mouse), C = crouch, P = paint booth, click = paint / pick colour / catch,
           G = pick up / drop props, F = fill, B = brush size, Q/E = spin mannequin.</p>
+        <p><b>Phone / tablet:</b> hold it sideways. Drag on the left side to move, drag on the right side to look. Buttons: JUMP (hold against ladders to climb), RUN, DUCK, GRAB, CATCH (monster), plus MENU, PAINT, LIGHT and your items along the top. In menus, the shop and the paint booth just tap (or drag to paint).</p>
       </details>
       <p style="text-align:center;font-size:13px;opacity:.6;margin:14px 0 0"><a href="privacy.html" target="_blank" style="color:inherit">Privacy policy</a></p>
     </div>

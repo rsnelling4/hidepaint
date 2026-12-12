@@ -210,6 +210,15 @@ Everything is generated in code (no downloaded models or image files):
 
 Your paint job is saved on your device and shown to other players.
 
+### Phones and tablets
+Open the same link in the phone's browser and tap **Play on phone / tablet** (hold the device sideways; it goes full screen where the browser allows).
+- **Move**: put your left thumb down anywhere on the left side and drag (floating joystick).
+- **Look**: drag on the right side.
+- **Buttons**: JUMP (hold against ladders/crates/trees to climb), RUN (with speed boots), DUCK (toggle), GRAB (shows when a prop is in reach), CATCH (monster; a quick tap on the screen works too).
+- **Top bar**: MENU, PAINT, LIGHT, RADAR / FREEZE / GRENADE / CLOAK (when bought), READY (shop), MIC. Only the buttons you can use right now are shown.
+- **Menus, the shop and the paint booth**: tap where you want to click, and drag over the mannequin to paint. In the booth: FILL, BRUSH, and the two spin buttons.
+- The touch controls live in `public/js/touch.js`. They press the same keys the desktop controls use, so every game rule stays in `main.js`.
+
 ## Run it locally
 ```bash
 npm install
@@ -229,7 +238,7 @@ It prints a `https://….trycloudflare.com` address. Open that in the **Meta Que
 
 **Public hosting (so anyone can play):** deploy this folder to any Node host that supports WebSockets.
 On Render.com, for example: New → Web Service → connect the repo, set **Build** to `npm install` and **Start** to `npm start`.
-You get a permanent `https://your-game.onrender.com` link to share. Players use the same link on Quest or desktop.
+You get a permanent `https://your-game.onrender.com` link to share. Players use the same link on Quest, desktop, phone or tablet.
 Friends can play privately by typing the same room code, or with `?room=yourcode` in the link.
 
 ## Project layout
