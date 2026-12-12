@@ -42,7 +42,7 @@ const CFG = {
   COIN_RIP: 5,                   // monster, per limb ripped off
   RIP_SAFE_MS: 1500,
   // ---- the monster picks hiders up: carry them, throw them (into a wall = caught) or pull their head off
-  PICKUP_RANGE: 2.3, HOLD_MAX_MS: 12000, STRUGGLE_MIN_MS: 1200, FREE_SAFE_MS: 2000, THROW_MAX: 16, THROW_WINDOW_MS: 3500,             // after losing a limb, a hider can't be grabbed again for this long (time to run)
+  PICKUP_RANGE: 2.3, HOLD_MAX_MS: 15000, STRUGGLE_MIN_MS: 1200, FREE_SAFE_MS: 2000, THROW_MAX: 16, THROW_WINDOW_MS: 3500,             // after losing a limb, a hider can't be grabbed again for this long (time to run)
   FREEZE_MS: 3000, FREEZE_RANGE: 22,
   BLIND_MS: 4000, BLIND_RADIUS: 6, GRENADE_RANGE: 11, GRENADE_FUSE: 900,
   CLOAK_MS: 10000,
@@ -701,7 +701,8 @@ function handle(p, m) {
       if (room.phase !== 'hunt' || p.role !== 'hider' || !(now() < p.thrownUntil)) break;
       p.thrownUntil = 0;
       const mon = [...room.players.values()].find((o) => o.role === 'monster');
-      broadcast(room, { t: 'fx', kind: 'splat', id: p.id, at: isVec(m.at) ? m.at.map(r2) : p.pos });
+      const n = Array.isArray(m.n) && m.n.length === 2 && m.n.every(isNum) ? m.n.map(r2) : null; // the wall's normal (for the blood)
+      broadcast(room, { t: 'fx', kind: 'splat', id: p.id, at: isVec(m.at) ? m.at.map(r2) : p.pos, n, limbs: p.limbs, yaw: r2(p.yaw) });
       if (mon) catchHider(room, mon, p, `${mon.name} threw ${p.name} into a wall! +${CFG.CATCH_PTS}`);
       break;
     }

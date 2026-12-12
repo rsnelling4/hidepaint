@@ -77,8 +77,8 @@ export class Fx {
         const tb = t - landT, hop = Math.max(0, 1.2 * tb - 7 * tb * tb); // one little bounce
         obj.position.set(pLand.x + v.x * 0.15 * Math.min(tb, 0.35), floor + hop, pLand.z + v.z * 0.15 * Math.min(tb, 0.35));
       }
-      obj.scale.setScalar(k > 0.85 ? (1 - k) / 0.15 : 1);
     });
+    this.live[this.live.length - 1].kept = true; // stays lying there until the round ends (see onKeep)
     // stuffing puff
     const puff = new THREE.Group();
     const mat = new THREE.MeshBasicMaterial({ color: 0xfff8ee, transparent: true, opacity: 0.95, depthWrite: false });
@@ -116,7 +116,8 @@ export class Fx {
     for (let i = this.live.length - 1; i >= 0; i--) {
       const e = this.live[i];
       const k = (now - e.t0) / e.dur;
-      if (k >= 1) {
+      if (k >= 1 && e.kept && this.onKeep) { e.update(1); this.onKeep(e.obj); this.live.splice(i, 1); } // handed over, still in the scene
+      else if (k >= 1) {
         this.scene.remove(e.obj);
         if (!e.obj.userData.keep) e.obj.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
         this.live.splice(i, 1);

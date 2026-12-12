@@ -16,6 +16,7 @@ import { Fx } from './fx.js';
 import { Voice } from './voice.js';
 import { EscapeClient } from './escape.js';
 import { TouchControls, isTouchDevice } from './touch.js';
+import { Gore } from './gore.js';
 
 const $ = (id) => document.getElementById(id);
 const UP = new THREE.Vector3(0, 1, 0);
@@ -55,6 +56,7 @@ function loadMap(id, seed) {
   if (world.id === id && (!escapeMap || !seed || world.seed === seed)) return;
   if (escapeMap && !seed) return; // wait for the seed
   world.dispose();
+  gore.clear();
   world = buildWorld(scene, id, { seed });
   body.vy = 0; body.climb = null; body.mantle = null;
   if (id === LOBBY) autoMenu = true;
@@ -69,6 +71,8 @@ const inventory = new Inventory(camera);
 const scoreboard = new Scoreboard(camera);
 const shop = new Shop(scene);
 const fx = new Fx(scene);
+const gore = new Gore(scene); // bodies, bones and blood left behind until the round ends
+fx.onKeep = (o) => gore.items.push(o); // ripped-off limbs and heads stay where they land
 const escape = new EscapeClient(scene, sfx, fx, { send: (m) => net.send(m), flash: (t, ms) => flashMsg(t, ms), haptic: (a, b) => haptic(a, b) });
 escape.setWorld(world);
 let flashOn = false;
@@ -371,7 +375,8 @@ function updateFlight(dt) {
   const hs = Math.hypot(f.v.x, f.v.z);
   if (Math.hypot(p.x - wx, p.z - wz) > 0.01) {
     if (hs > SPLAT_SPEED && me.role === 'hider') {
-      net.send({ t: 'splat', at: [p.x, feet + 1, p.z].map((c) => Math.round(c * 100) / 100) });
+      const nl = Math.hypot(p.x - wx, p.z - wz) || 1;
+      net.send({ t: 'splat', at: [p.x, feet + 1.1, p.z].map((c) => Math.round(c * 100) / 100), n: [(p.x - wx) / nl, (p.z - wz) / nl] });
       sfx.rip(p.x, feet + 1, p.z); haptic(1, 400);
       flight = null;
     } else { f.v.x *= 0.3; f.v.z *= 0.3; } // glanced off
@@ -499,6 +504,7 @@ net.on('game', (m) => {
     if (game.phase === 'hunt') sfx.roar();
     if (game.phase === 'end') sfx.win();
     if (game.phase !== 'end') scoreboard.hide();
+    if (['lobby', 'countdown', 'shop', 'hide'].includes(game.phase)) gore.clear(); // new round: clean up the bodies
     if (game.phase !== 'lobby' && game.phase !== 'countdown') menu.hide();
     if (game.phase === 'shop' && (me.role === 'hider' || me.role === 'monster')) {
       if (paint.active) paint.close();
@@ -562,6 +568,12 @@ net.on('fx', (m) => {
       fx.fling(piece, from ? _b.copy(at).sub(from) : _b.set(0, 0, 0));
       sfx.rip(at.x, at.y - 0.5, at.z);
       if (m.part !== 'head') av.setLimbs(m.limbs);
+      else { // the body stays where it fell, headless, bone sticking out of the neck
+        const x = at.x, z = at.z, feet = m.id === me.id ? rig.position.y : r.g;
+        const y = groundHeight(x, z, feet + 0.3, world.colliders);
+        gore.corpse(av, x, y, z, m.id === me.id ? headYaw : r.yaw, { headless: true, limbs: m.limbs });
+        gore.burst(_b.set(x, at.y - 0.25, z), null, 14);
+      }
     }
     if (m.id === me.id && m.part !== 'head') {
       me.limbs = m.limbs;
@@ -584,7 +596,17 @@ net.on('fx', (m) => {
     } else { const r = remotes.get(m.id); if (r) r.heldBy = 0; }
     if (holding.id === m.id) setHolding(0);
   } else if (m.kind === 'splat') {
+    // thrown into a wall: blood up the wall, a smashed body at its foot with bones showing
     sfx.rip(m.at[0], m.at[1], m.at[2]);
+    const n = m.n || [0, 0];
+    gore.wall(_b.set(m.at[0], m.at[1], m.at[2]), m.n);
+    gore.burst(_b.set(m.at[0], m.at[1], m.at[2]), m.n, 34);
+    const av = m.id === me.id ? myAvatar : remotes.get(m.id) && remotes.get(m.id).avatar;
+    if (av) {
+      const x = m.at[0] + n[0] * 0.7, z = m.at[2] + n[1] * 0.7;
+      const y = groundHeight(x, z, m.at[1], world.colliders);
+      gore.corpse(av, x, y, z, n[0] || n[1] ? Math.atan2(-n[0], -n[1]) : m.yaw || 0, { broken: true, limbs: m.limbs == null ? 15 : m.limbs });
+    }
   } else if (m.kind === 'bang') {
     fx.bang(_b.set(m.x, 1.2, m.z));
     sfx.bang(m.x, 1.2, m.z);
@@ -1724,7 +1746,7 @@ const preview = {
   cam: qs.has('cam') ? qs.get('cam').split(',').map(Number) : null,
 };
 
-if (qs.has('debug')) window.__hp = { touch, paint, get carry() { return carry; }, get holding() { return holding; }, get flight() { return flight; }, escape, partAt, tag: (id, part) => net.send({ t: 'tag', id, part }), fxCount: () => fx.live.length, get limbs() { return me.limbs; }, menu, menuClick, toggleMenu, vote, loadMap, get world() { return world; }, get look() { return look; }, get myVote() { return myVote; }, voice, roleItems, radar, st: () => ({ myFrozenUntil, myBlindUntil, myCloakUntil, flashOn, now: performance.now() }), shop, wallet, useItem, shopClick, fx, items, grabOrDrop, grabTarget, teleport, me, rig, camera, head, renderer, game, useRadar, scoreboard, body, keys, remotes, toggleFlash: (on) => { flashOn = on; } };
+if (qs.has('debug')) window.__hp = { touch, paint, gore, get carry() { return carry; }, get holding() { return holding; }, get flight() { return flight; }, escape, partAt, tag: (id, part) => net.send({ t: 'tag', id, part }), fxCount: () => fx.live.length, get limbs() { return me.limbs; }, menu, menuClick, toggleMenu, vote, loadMap, get world() { return world; }, get look() { return look; }, get myVote() { return myVote; }, voice, roleItems, radar, st: () => ({ myFrozenUntil, myBlindUntil, myCloakUntil, flashOn, now: performance.now() }), shop, wallet, useItem, shopClick, fx, items, grabOrDrop, grabTarget, teleport, me, rig, camera, head, renderer, game, useRadar, scoreboard, body, keys, remotes, toggleFlash: (on) => { flashOn = on; } };
 
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
@@ -1749,6 +1771,7 @@ renderer.setAnimationLoop(() => {
   escape.update(dt, now, { head, feet: rig.position.y, phase: game.phase, role: me.role, myId: me.id, moved: escMoved(head) });
   updateGear(now);
   fx.update(now);
+  gore.update(now);
   updateHud(now);
   updateAudio(now, dt);
   sendState(now);

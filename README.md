@@ -18,12 +18,17 @@ automatically into `public-2`, `public-3`, and so on. Named rooms (for playing w
    monster is next). Everyone spends coins on gear for this round, then presses **Ready**. The shop closes early once everyone is ready.
 3. **Hide (45 s)**: the monster is locked blindfolded in the cage at the north end while the hiders hide.
 4. **Hunt (5 min)**: the monster hunts. Grabbing a hider rips off whatever part the monster touched, in
-   plush-toy style (a puff of stuffing, no blood):
+   plush-toy style (a puff of stuffing):
    - **Head**: the hider is caught. Caught hiders become invisible ghosts and spectate until the next round.
    - **Arm or leg**: the limb pops off and the hider gets 1.5 s to run (the monster earns +5 coins).
      With one leg you're slower, and with no legs you crawl and can't jump. A missing arm means that hand
      can't climb or carry props.
    - With no limbs left, any grab takes the head. Limbs grow back next round.
+   - The monster can also **pick a hider up** and throw them. Hitting a wall hard catches them: blood up the
+     wall, and a smashed body at its foot with bones sticking out. Carried hiders can struggle free, and the
+     monster drops them by itself after 15 s.
+   - Bodies, heads and ripped-off limbs **stay where they fell** until the next round starts (headless bodies
+     have a bloody neck with a bone showing).
 
    There is only ever one monster.
 5. The monster wins the round if everyone is caught. The hiders win if anyone survives the timer.
