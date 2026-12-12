@@ -222,8 +222,20 @@ export class LobbyMenu {
     };
     chooser('Hat', top + 310, HATS, 'hat', st.look.hat);
     chooser('Extra', top + 410, EXTRAS, 'extra', st.look.extra);
+    if (st.vr) { // VR: measure your height again (where the ground is for your hands)
+      const bx = W / 2 - 260, by = top + 495;
+      button(bx, by, 520, 70, { resetSize: true }, (hv) => {
+        ctx.fillStyle = hv ? '#ffe14d' : 'rgba(255, 225, 77, 0.25)';
+        ctx.beginPath(); ctx.roundRect(bx, by, 520, 70, 20); ctx.fill();
+        ctx.fillStyle = hv ? '#14181a' : '#fff'; ctx.font = 'bold 34px system-ui, sans-serif'; ctx.textAlign = 'center';
+        ctx.fillText('RESET SIZE', W / 2, by + 47);
+      });
+      ctx.textAlign = 'center'; ctx.fillStyle = '#aab'; ctx.font = '24px system-ui, sans-serif';
+      ctx.fillText('Stand up straight, then press it. Paint camo: Y or B', W / 2, top + 600);
+      return;
+    }
     ctx.textAlign = 'center'; ctx.fillStyle = '#aab'; ctx.font = '26px system-ui, sans-serif';
-    ctx.fillText(st.vr ? 'Paint camo patterns any time: Y or B' : 'Paint camo patterns any time: P', W / 2, top + 545);
+    ctx.fillText('Paint camo patterns any time: P', W / 2, top + 545);
     ctx.fillStyle = '#889'; ctx.font = '23px system-ui, sans-serif';
     ctx.fillText('The monster can see your hat - camo works best without one!', W / 2, top + 585);
   }
