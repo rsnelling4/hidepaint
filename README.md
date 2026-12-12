@@ -236,7 +236,7 @@ name joins as "Player".
 
 - Type `leolove565` as your name on the start screen: an **Admin password** box appears. The password is
   remembered on that device.
-- Open the panel with **Y + B together** (VR), **O** (desktop) or the **ADMIN** button (phone).
+- Open the panel with **hold B** (VR, it appears on your left hand; a quick tap of B is still paint), **O** (desktop) or the **ADMIN** button (phone).
 - **Your speed**: 1x, 1.5x, 2x, 3x or 5x walking speed (just for you).
 - **KILL** one player, or **KILL EVERYONE ELSE**. Their head comes off. In a round a hider becomes a ghost,
   and killing the monster ends the round (hiders win). In the lobby they get back up.

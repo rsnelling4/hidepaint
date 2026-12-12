@@ -6,6 +6,8 @@ import { canvasPlane } from './ui.js';
 
 const W = 1024, H = 1480, ROW = 76;
 export const ADMIN_SPEEDS = [1, 1.5, 2, 3, 5];
+const HAND_SCALE = 0.42; // on the hand: about 34 cm wide
+const _p = new THREE.Vector3();
 
 export class AdminPanel {
   constructor(scene) {
@@ -16,6 +18,7 @@ export class AdminPanel {
     this.hover = null;
     this.data = { players: [], bans: [] };
     this.key = '';
+    this.hand = null; // the controller it is pinned to (VR), or null
   }
 
   get open() { return this.mesh.visible; }
@@ -28,11 +31,32 @@ export class AdminPanel {
     const y = head.y + 0.25 - (0.8 * H) / W / 2;
     this.mesh.position.set(head.x + f.x * dist, y, head.z + f.z * dist);
     this.mesh.lookAt(head.x, y, head.z);
+    this.mesh.scale.setScalar(1);
+    this.hand = null;
     this.mesh.visible = true;
     this.key = '';
   }
 
-  hide() { this.mesh.visible = false; this.hover = null; }
+  // VR: a small panel floating just above the left controller, turned to face you.
+  showOnHand(grip, head) {
+    this.hand = grip;
+    this.mesh.scale.setScalar(HAND_SCALE);
+    this.follow(head);
+    this.mesh.visible = true;
+    this.key = '';
+  }
+
+  follow(head) {
+    if (!this.hand) return;
+    this.hand.updateMatrixWorld(true);
+    _p.setFromMatrixPosition(this.hand.matrixWorld);
+    // the panel's content starts at the top of the canvas: sit its bottom edge just above the hand
+    const half = ((0.8 * H) / W / 2) * HAND_SCALE;
+    this.mesh.position.set(_p.x, _p.y + 0.06 + half, _p.z);
+    this.mesh.lookAt(head.x, this.mesh.position.y, head.z);
+  }
+
+  hide() { this.mesh.visible = false; this.hover = null; this.hand = null; }
 
   // What the ray points at: an action object ({ act, id, speed, ban }) or null.
   pick(raycaster) {

@@ -452,7 +452,7 @@ net.on('welcome', (m) => {
   me.id = m.id;
   me.admin = !!m.admin;
   if (m.name) me.name = m.name;
-  if (me.admin) setTimeout(() => flashMsg(`Admin: ${renderer.xr.isPresenting ? 'press Y + B together' : touch.enabled ? 'ADMIN button' : 'press O'} for the admin panel`, 5000), 1500);
+  if (me.admin) setTimeout(() => flashMsg(`Admin: ${renderer.xr.isPresenting ? 'hold B' : touch.enabled ? 'ADMIN button' : 'press O'} for the admin panel`, 5000), 1500);
   if (m.cfg) cfg = m.cfg;
   if (m.shop) shopItems = m.shop;
   if (cfg.MAX_PLAYERS) game.max = cfg.MAX_PLAYERS;
@@ -930,6 +930,9 @@ const inp = { adminEdge: false, mx: 0, my: 0, turn: 0, snap: 0, trigger: false, 
 const stickHold = { down: false, at: 0, long: false };
 const prev = {};
 const edge = (name, val) => { const e = val && !prev[name]; prev[name] = val; return e; };
+// VR admin: hold B to open the admin panel on the left hand; a quick tap of B is still paint.
+const ADMIN_HOLD_MS = 600;
+const bHold = { at: 0, fired: false };
 
 function readInput() {
   let yBtn = false, bBtn = false;
@@ -976,7 +979,19 @@ function readInput() {
     jumpBtn = keys.has('Space') || jumpTapped; // tap = jump, hold against a ladder/crate/tree = climb
     jumpTapped = false;
   }
-  inp.adminEdge = edge('admin', yBtn && bBtn); // VR: Y + B together = admin panel
+  inp.adminEdge = false;
+  if (session && me.admin) {
+    const now = performance.now();
+    let bTap = false;
+    if (bBtn) {
+      if (!bHold.at) { bHold.at = now; bHold.fired = false; }
+      if (!bHold.fired && now - bHold.at >= ADMIN_HOLD_MS) { bHold.fired = true; inp.adminEdge = true; }
+    } else if (bHold.at) {
+      if (!bHold.fired) bTap = true; // let go quickly = a normal B press
+      bHold.at = 0;
+    }
+    paintBtn = yBtn || bTap;
+  } else bHold.at = 0;
   if (paint.active) jumpBtn = false; // A = fill in the paint booth
   if (Math.hypot(mx, my) < 0.15) { mx = 0; my = 0; }
   inp.mx = mx; inp.my = my; inp.turn = turn;
@@ -1073,7 +1088,7 @@ function updateLocal(dt) {
     if (menu.open || (menuAllowed() && presenting)) toggleMenu(); // VR: X opens the lobby menu
     else useRadar();
   }
-  if (inp.adminEdge && joined) toggleAdmin();
+  if (inp.adminEdge && joined) { toggleAdmin(true); haptic(0.4, 40); }
   // VR: left stick click picks an item, right trigger uses it
   if (presenting && inp.cycleEdge && joined) cycleItem();
   if (inp.muteEdge && joined) toggleMute();
@@ -1402,7 +1417,7 @@ function partAt(r, x, y, z) {
   const side = (x - r.head.x) * Math.cos(r.yaw) - (z - r.head.z) * Math.sin(r.yaw) < 0 ? 'L' : 'R';
   return (rel < 0.42 ? 'leg' : 'arm') + side;
 }
-function toggleAdmin() {
+function toggleAdmin(onHand = false) {
   if (!me.admin) {
     if (isAdminName($('name').value)) { flashMsg('Not logged in as admin - check the admin password on the start screen', 4000); sfx.deny(); }
     return;
@@ -1411,7 +1426,9 @@ function toggleAdmin() {
   if (paint.active) paint.close(); // Y or B on its own toggles the paint booth
   menu.hide();
   updateHead();
-  adminPanel.show(head, fwd, touch.enabled ? 0.75 : 0.95);
+  const hand = onHand && hands.left;
+  if (hand) adminPanel.showOnHand(hand.grip, head);
+  else adminPanel.show(head, fwd, touch.enabled ? 0.75 : 0.95);
   net.send({ t: 'admin', act: 'list' });
   adminListAt = performance.now();
   sfx.pick();
@@ -1426,6 +1443,7 @@ function adminAct(a) {
 function updateInteraction(now) {
   if (adminPanel.open) {
     if (!me.admin) { adminPanel.hide(); return; }
+    if (adminPanel.hand) adminPanel.follow(head); // stays on the left hand
     const src = aimRay();
     const presenting = renderer.xr.isPresenting;
     adminPanel.hover = src ? adminPanel.pick(raycaster) : null;
