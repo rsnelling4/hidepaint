@@ -138,7 +138,7 @@ export class LobbyMenu {
     ctx.textAlign = 'left';
     ctx.fillStyle = st.note ? '#ffe14d' : '#ccd'; ctx.font = (st.note ? 'bold ' : '') + '28px system-ui, sans-serif';
     let status;
-    if (st.inHub) status = st.phase === 'countdown' ? `Voting ends in ${Math.ceil(st.left / 1000)}s` : `Waiting for players (${st.players}/${st.min}) - vote now!`;
+    if (st.inHub) status = st.phase === 'countdown' ? `Voting ends in ${Math.ceil(st.left / 1000)}s` : `Need ${st.min} players (${st.players}/${st.min}) - or vote SANDBOX / BACKROOMS to play alone`;
     else status = st.phase === 'countdown' ? `Next round in ${Math.ceil(st.left / 1000)}s` : 'Between rounds';
     if (this.tab === 'admin') status = 'ADMIN - only you can see this tab';
     ctx.fillText(st.note || status, 40, 140);

@@ -1902,6 +1902,7 @@ function updateHud(now) {
     switch (game.phase) {
       case 'lobby':
         lines.push(`${game.total} player${game.total === 1 ? '' : 's'} here · need ${game.min} to start · max ${game.max}`);
+        if (game.total < game.min) lines.push("Playing alone? Vote SANDBOX or BACKROOMS");
         lines.push(`Vote: stand on a map pad · Menu (vote, shop, look): ${renderer.xr.isPresenting ? 'X' : 'Tab'}`);
         lines.push(renderer.xr.isPresenting ? 'Paint your camo: Y / B' : 'Paint your camo: P');
         lines.push(renderer.xr.isPresenting ? 'Jump: A. Climb: grip ladders, crates, trees + pull' : 'Jump: Space. Climb: hold Space at ladders, crates, trees');

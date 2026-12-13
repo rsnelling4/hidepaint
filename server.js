@@ -83,6 +83,15 @@ const mapOf = (room) => MAPS[room.map] || MAPS[LOBBY];
 // Escape mode (The Backrooms): everyone vs server-run monsters. See escape.js.
 const isEscape = (room) => mapOf(room).mode === 'escape';
 const isSandbox = (room) => mapOf(room).mode === 'sandbox';
+// The Sandbox and the Backrooms can be played alone; the hide-and-seek maps need MIN_PLAYERS.
+const isSoloMap = (id) => !!MAPS[id] && (MAPS[id].mode === 'sandbox' || MAPS[id].mode === 'escape');
+function minNeeded(room) {
+  if (room.map === LOBBY) { // everyone in the lobby voted for a map you can play alone: go with fewer
+    const ps = [...room.players.values()].filter((p) => !p.bot);
+    return ps.length && ps.every((p) => isSoloMap(room.votes.get(p.id))) ? 1 : CFG.MIN_PLAYERS;
+  }
+  return isEscape(room) || isSandbox(room) ? 1 : CFG.MIN_PLAYERS;
+}
 const ESC = Escape.ESC;
 if (FAST) ESC.HEADSTART = 3;
 ESC.TIME = Number(process.env.ESC_SECS) || (FAST ? 40 : ESC.TIME);
@@ -290,7 +299,7 @@ function goLobby(room) {
   }
   room.winner = null;
   room.matchOver = false;
-  if (room.players.size >= CFG.MIN_PLAYERS) setPhase(room, 'countdown', CFG.VOTE);
+  if (room.players.size >= minNeeded(room)) setPhase(room, 'countdown', CFG.VOTE);
   else setPhase(room, 'lobby', 0);
   broadcast(room, itemsMsg(room));
   for (const p of room.players.values()) { wallet(p); spawnPlayer(p, 'hider'); }
@@ -363,6 +372,7 @@ function broadcastGame(room) {
     radarIn: room.phase === 'hunt' ? Math.max(0, room.radarAt - t) : null, // ms until the radar unlocks
     winner: room.winner,
     min: CFG.MIN_PLAYERS,
+    solo: VOTABLE.filter(isSoloMap), // maps you can play alone
     target: CFG.WIN_SCORE,
     map: room.map,
     votes: room.map === LOBBY ? voteCounts(room) : null,
@@ -537,10 +547,10 @@ function updateRoom(room) {
   const left = room.phaseEnd - now();
   switch (room.phase) {
     case 'lobby':
-      if (n >= CFG.MIN_PLAYERS) setPhase(room, 'countdown', room.map === LOBBY ? CFG.VOTE : CFG.COUNTDOWN);
+      if (n >= minNeeded(room)) setPhase(room, 'countdown', room.map === LOBBY ? (n < CFG.MIN_PLAYERS ? 5 : CFG.VOTE) : CFG.COUNTDOWN); // playing alone: go soon
       break;
     case 'countdown':
-      if (n < CFG.MIN_PLAYERS) {
+      if (n < minNeeded(room)) {
         if (room.map !== LOBBY) goLobby(room);
         else setPhase(room, 'lobby', 0);
       } else if (room.map === LOBBY && left > 5000 && [...room.players.values()].every((p) => room.votes.has(p.id))) {
@@ -606,7 +616,7 @@ function updateRoom(room) {
       }
       break;
     case 'end':
-      if (left <= 0 && (room.matchOver || n < CFG.MIN_PLAYERS)) {
+      if (left <= 0 && (room.matchOver || n < minNeeded(room))) {
         // match over (or not enough players left): everyone back to the lobby to vote
         if (room.matchOver) for (const p of room.players.values()) p.score = 0;
         broadcast(room, { t: 'event', kind: 'match', msg: room.matchOver ? 'Back to the lobby - vote for the next map!' : 'Not enough players - back to the lobby' });

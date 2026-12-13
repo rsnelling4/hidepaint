@@ -9,6 +9,7 @@ Score points by surviving or catching: **the first player to 1000 points wins th
 ## How a round works
 Up to **12 players per room: 1 monster and up to 11 hiders**. The default `public` room overflows
 automatically into `public-2`, `public-3`, and so on. Named rooms (for playing with friends) are capped at 12.
+The hide-and-seek maps need 2 players to start; **Sandbox and the Backrooms can be played alone** (vote for one and it starts in 5 seconds).
 
 1. **Lobby (map vote)**: everyone starts in the Monkey Lobby. Vote by standing on a map's glowing pad, or in the lobby menu
    (Tab / X button). Once 2+ players are here a 30 s vote starts. It ends after 5 s once everyone has voted. The most votes wins; a tie is decided at random.
