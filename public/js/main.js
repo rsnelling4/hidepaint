@@ -1184,7 +1184,7 @@ function updateLocal(dt) {
     const n = Math.min(12, Math.ceil(Math.hypot(flight.v.x, flight.v.z) * dt / 0.08) || 1);
     for (let i = 0; i < n && flight; i++) updateFlight(dt / n);
   }
-  const moving = !carried && !flight && !still && !presenting && !!(inp.mx || inp.my); // VR: you move with your arms (updateArms)
+  const moving = !carried && !flight && !still && !!(inp.mx || inp.my); // VR: left stick, or push with your arms (updateArms)
   if (!carried) updateSprint(dt, presenting, moving);
   if (moving) {
     const legPenalty = me.role === 'hider' ? [0.45, 0.72, 1][legsLeft()] : 1; // hopping on one leg / dragging yourself
