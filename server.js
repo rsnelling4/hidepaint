@@ -63,8 +63,8 @@ const SHOP_ITEMS = [
 const SHOP_BY_ID = new Map(SHOP_ITEMS.map((i) => [i.id, i]));
 // The monster shop: bought once and kept (turn them on / off). Only work while you're the monster.
 const MONSTER_ITEMS = [
-  { id: 'hammer', name: 'Hammer Hand', cost: 500, bit: 1, desc: 'Your right hand is a hammer: one hit flattens a monkey' },
-  { id: 'chainsaw', name: 'Chainsaw Head', cost: 1000, bit: 2, desc: 'A chainsaw on your head: touch a monkey with it and they are cut up' },
+  { id: 'hammer', name: 'Hammer Hand', cost: 500, bit: 1, desc: 'A hammer in your right hand: swing it into a monkey to flatten them' },
+  { id: 'chainsaw', name: 'Chainsaw Hand', cost: 1000, bit: 2, desc: 'Hold the trigger to start it: cuts up monkeys, and bodies into pieces' },
 ];
 const MONSTER_BY_ID = new Map(MONSTER_ITEMS.map((i) => [i.id, i]));
 // Coins survive a reconnect (same browser) while the server keeps running.
@@ -663,7 +663,8 @@ function tick() {
       // [id, head xyz, yaw, left hand xyz, right hand xyz, flashlight on, flashlight dir xyz, feet height, in VR]
       ps.push([p.id, r2(p.pos[0]), r2(p.pos[1]), r2(p.pos[2]), r2(p.yaw),
         r2(p.l[0]), r2(p.l[1]), r2(p.l[2]), r2(p.r[0]), r2(p.r[1]), r2(p.r[2]),
-        p.flash ? 1 : 0, r2(p.fd[0]), r2(p.fd[1]), r2(p.fd[2]), r2(p.g), p.vr ? 1 : 0]);
+        p.flash ? 1 : 0, r2(p.fd[0]), r2(p.fd[1]), r2(p.fd[2]), r2(p.g), p.vr ? 1 : 0,
+        p.saw ? 1 : 0, ...(p.rq || [0, 0, 0, 0])]); // chainsaw running, weapon hand turn
     }
     // npc: the Backrooms monsters [x, z, yaw, state, speed]
     const npc = room.esc && room.phase === 'hunt' ? Escape.npcSnap(room) : undefined;
@@ -721,7 +722,7 @@ function join(ws, m) {
     monsterRound: -1, // last round this player was the monster (-1 = never)
   };
   if (bank.has(p.token)) p.coins = bank.get(p.token);
-  p.equip = new Set(p.owned); // what you own is on to start with
+  p.equip = new Set([...p.owned].slice(-1)); // one weapon on at a time (the last one bought)
   room.players.set(p.id, p);
   send(ws, { t: 'welcome', id: p.id, room: room.name, cfg: CFG, shop: SHOP_ITEMS, monsterShop: MONSTER_ITEMS, map: room.map, seed: room.esc ? room.esc.seed : undefined, admin, name });
   if (admin) adminInfo(p);
@@ -828,6 +829,9 @@ function handle(p, m) {
       if (isVec(m.r)) p.r = m.r;
       if (isNum(m.g)) p.g = Math.max(0, Math.min(12, m.g));
       p.vr = m.v === 1; // VR players have no legs (they move with their arms)
+      p.saw = m.w === 1 && p.role === 'monster' && p.equip.has('chainsaw'); // chainsaw running
+      if (p.saw) p.sawAt = now();
+      p.rq = Array.isArray(m.rq) && m.rq.length === 4 && m.rq.every(isNum) ? m.rq : null; // weapon hand turn
       break;
     case 'paint': {
       const d = validPaint(m.d);
@@ -845,10 +849,10 @@ function handle(p, m) {
       if (dist2D(p.pos, target.pos) > CFG.TAG_RANGE) break;
       if (Math.abs(p.pos[1] - target.pos[1]) > CFG.TAG_RANGE + 0.5) break; // they're up on something
       if (now() < target.stealthUntil || now() < target.ripSafeUntil) break; // slipping away (radar ping / just lost a limb)
-      // Monster-shop weapons: the hammer hand flattens, the chainsaw head cuts them up. Either one kills.
+      // Monster-shop weapons: the hammer hand flattens, the chainsaw hand cuts them up. Either one kills.
       if (m.part === 'smash' || m.part === 'saw') {
         if (!p.equip.has(m.part === 'smash' ? 'hammer' : 'chainsaw')) break;
-        if (m.part === 'saw' && dist2D(p.pos, target.pos) > 1.6) break;
+        if (m.part === 'saw' && (dist2D(p.pos, target.pos) > 1.6 || !(now() - (p.sawAt || 0) < 1000))) break; // the saw has to be running
         p.lastTag = now();
         broadcast(room, { t: 'fx', kind: m.part, id: target.id, from: p.id, limbs: target.limbs, yaw: r2(target.yaw) });
         catchHider(room, p, target, m.part === 'smash' ? `${p.name} flattened ${target.name} with the HAMMER! +${CFG.CATCH_PTS}`
@@ -871,6 +875,17 @@ function handle(p, m) {
       }
       broadcast(room, { t: 'fx', kind: 'rip', id: target.id, part: 'head', from: p.id, limbs: target.limbs });
       catchHider(room, p, target, `${p.name} ripped off ${target.name}'s head! +${CFG.CATCH_PTS}`);
+      break;
+    }
+    // ---- bodies: the monster carries them and cuts them up (each browser has its own copy: pass it on)
+    case 'body': {
+      if (p.role !== 'monster' || !isNum(m.id)) break;
+      const out = { t: 'body', id: m.id, from: p.id, act: m.act };
+      if (m.act === 'hold') out.hand = m.hand === 'l' ? 'l' : 'r';
+      else if (m.act === 'drop') { if (!isVec(m.at)) break; out.at = m.at.map(r2); out.yaw = isNum(m.yaw) ? r2(m.yaw) : 0; }
+      else if (m.act === 'cut') { if (!['head', 'armL', 'armR', 'legL', 'legR', 'torso'].includes(m.part)) break; out.part = m.part; }
+      else break;
+      broadcast(room, out, p.id);
       break;
     }
     // ---- sandbox: become a monkey / a monster
@@ -911,7 +926,7 @@ function handle(p, m) {
       p.coins -= it.cost;
       bank.set(p.token, p.coins);
       p.owned.add(it.id);
-      p.equip.add(it.id);
+      p.equip = new Set([it.id]); // only one weapon in your hand: the new one
       vault.set(p.token, [...p.owned]);
       if (vault.size > 5000) vault.delete(vault.keys().next().value);
       wallet(p, { bought: it.id });
@@ -921,7 +936,7 @@ function handle(p, m) {
     case 'mequip': {
       const it = MONSTER_BY_ID.get(m.item);
       if (!it || !p.owned.has(it.id)) break;
-      if (m.on) p.equip.add(it.id); else p.equip.delete(it.id);
+      if (m.on) p.equip = new Set([it.id]); else p.equip.delete(it.id); // only one at a time
       wallet(p);
       broadcastGame(room);
       break;

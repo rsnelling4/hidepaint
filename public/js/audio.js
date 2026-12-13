@@ -187,6 +187,42 @@ export class Sfx {
       setTimeout(() => h.nodes.forEach((x) => { try { x.stop(); } catch { /* ignore */ } }), 1500);
     }
   }
+  // A running chainsaw. key: whose; pos: where (none = your own, not placed in 3D).
+  sawLoop(key, on, pos) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    if (!this._saws) this._saws = new Map();
+    let s = this._saws.get(key);
+    if (on && !s) {
+      const g = ctx.createGain();
+      g.gain.value = 0.0001;
+      const pan = pos ? this.panner(pos.x, pos.y, pos.z, 2) : null;
+      g.connect(pan || this.master);
+      const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = 118;
+      const lfo = ctx.createOscillator(); lfo.frequency.value = 23;
+      const lg = ctx.createGain(); lg.gain.value = 16;
+      lfo.connect(lg).connect(o.frequency);
+      const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1500;
+      const n = ctx.createBufferSource(); n.buffer = this.noiseBuffer(); n.loop = true;
+      const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 2600; bp.Q.value = 2;
+      const gn = ctx.createGain(); gn.gain.value = 0.3;
+      o.connect(lp).connect(g);
+      n.connect(bp).connect(gn).connect(g);
+      o.start(); lfo.start(); n.start();
+      g.gain.setTargetAtTime(pos ? 0.3 : 0.1, ctx.currentTime, 0.05);
+      s = { g, pan, nodes: [o, lfo, n] };
+      this._saws.set(key, s);
+    } else if (!on && s) {
+      this._saws.delete(key);
+      s.g.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.05);
+      setTimeout(() => s.nodes.forEach((x) => { try { x.stop(); } catch { /* ignore */ } }), 400);
+      return;
+    }
+    if (s && s.pan && pos) {
+      if (s.pan.positionX) { s.pan.positionX.value = pos.x; s.pan.positionY.value = pos.y; s.pan.positionZ.value = pos.z; }
+      else s.pan.setPosition(pos.x, pos.y, pos.z);
+    }
+  }
   humLevel(v) { if (this._hum) this._hum.g.gain.setTargetAtTime(0.1 * v, this.ctx.currentTime, 0.03); }
   chime(x, y, z, f) { // a key, calling out
     if (!this.ctx) return;

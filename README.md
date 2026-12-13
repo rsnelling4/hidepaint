@@ -199,12 +199,14 @@ to the lobby.
 ## Monster shop (lobby menu: MONSTER tab)
 
 Monster gear is bought once and kept, and it works whenever you are the monster, in any mode.
-Click an item you own to turn it on or off.
+Click an item you own to turn it on or off. **Only one can be on at a time**: turning one on puts the other away.
 
 | Item | Cost | What it does |
 |---|---|---|
-| **Hammer Hand** | 500 | A hammer in your right hand. One hit flattens a monkey: VR, hit them with your right hand; desktop, click. |
-| **Chainsaw Head** | 1000 | A running chainsaw on top of your head. Touch a monkey with your head and they are cut up. |
+| **Hammer Hand** | 500 | A hammer in your right hand that turns with your real hand. VR: swing it, and whatever the hammer's head hits hard enough is flattened. Desktop: click to swing it. |
+| **Chainsaw Hand** | 1000 | A chainsaw in your right hand. Hold the **trigger** (desktop: hold the mouse button) to start it: the running blade cuts up any monkey it touches. With the chainsaw, the right trigger runs the saw instead of using items. |
+
+**Bodies:** as the monster, **grip** a body to pick it up (desktop: **G**, G again drops it). VR: let go of grip to drop it. A running chainsaw cuts bodies into pieces: the head, then arms and legs, then the body itself, piece by piece. Everyone sees the cuts.
 
 Owned gear is kept like coins: per device, for as long as the server keeps running. A redeploy clears it.
 

@@ -78,6 +78,7 @@ export class Gore {
     this.scene = scene;
     this.items = []; // everything left lying around this round
     this.anims = []; // { t0, dur, fn(k) }
+    this.bodies = new Map(); // player id -> their latest body (the monster can pick it up and cut it up)
   }
 
   _keep(obj) {
@@ -152,6 +153,13 @@ export class Gore {
     root.rotation.y = yaw + Math.PI;
     root.userData.avatar = av;
     this._keep(root);
+    if (opts.id != null) {
+      const old = this.bodies.get(opts.id);
+      if (old) old.root.userData.body = null;
+      const b = { id: opts.id, root, av, limbs, headless: !!opts.headless, torso: 0, heldBy: 0, hand: 'r' };
+      root.userData.body = b;
+      this.bodies.set(opts.id, b);
+    }
 
     // the loose arm / leg lands nearby, bone out
     for (const { bit, obj } of pieces) {
@@ -167,6 +175,84 @@ export class Gore {
     // a pool of blood spreads under it
     this.pool(x, y, z, opts.broken ? 2.2 : 1.4);
     return root;
+  }
+
+  // ---- bodies: picked up, carried, cut into pieces
+
+  // Pick up by the head: it hangs from the hand (pos = the hand, yaw = facing).
+  hang(b, pos, yaw) {
+    b.root.rotation.set(-Math.PI / 2, yaw, 0, 'YXZ'); // head up, feet down
+    b.root.position.set(pos.x, pos.y - 0.85, pos.z);
+  }
+  // Put down: lying on its back again at (x, y, z).
+  lay(b, x, y, z, yaw) {
+    b.root.rotation.set(0, yaw + Math.PI, 0, 'YXZ');
+    b.root.position.set(x, y, z);
+    this.pool(x, y, z, 1);
+  }
+
+  // World positions of the parts still on the body: [[part, Vector3], ...]
+  parts(b) {
+    const out = [], av = b.av;
+    if (!b.root.parent) return out;
+    b.root.updateMatrixWorld(true);
+    const at = (o) => o.getWorldPosition(new THREE.Vector3());
+    if (!b.headless) out.push(['head', at(av.headGroup)]);
+    if (b.limbs & 1) out.push(['armL', at(av.hands[0])]);
+    if (b.limbs & 2) out.push(['armR', at(av.hands[1])]);
+    if (b.limbs & 4) out.push(['legL', at(av.feet[0])]);
+    if (b.limbs & 8) out.push(['legR', at(av.feet[1])]);
+    out.push(['torso', at(av.body)]);
+    return out;
+  }
+
+  // Cut a part off (chainsaw). fling(obj, dir) throws a loose piece. Returns where the cut was.
+  cut(b, part, fling) {
+    const av = b.av, bits = { armL: 1, armR: 2, legL: 4, legR: 8 };
+    b.root.updateMatrixWorld(true);
+    const where = av.body.getWorldPosition(new THREE.Vector3());
+    if (part === 'head' && !b.headless) {
+      const head = av.detach('head');
+      where.copy(head.position);
+      av.headGroup.visible = false;
+      b.headless = true;
+      stump(av.root, new THREE.Vector3(0, 1.33, 0), new THREE.Vector3(0, 1, 0.1));
+      fling(head, new THREE.Vector3(Math.random() - 0.5, 0, Math.random() - 0.5));
+    } else if (bits[part] && (b.limbs & bits[part])) {
+      const piece = av.detach(part);
+      where.copy(piece.position);
+      b.limbs &= ~bits[part];
+      av.setLimbs(b.limbs);
+      for (let i = 0; i < 2; i++) av.hands[i].visible = av.arms[i].visible = !!(b.limbs & (1 << i));
+      const at = { armL: [-0.23, 1.22, 0, -1, -0.3], armR: [0.23, 1.22, 0, 1, -0.3], legL: [-0.11, 0.38, 0, -0.2, -1], legR: [0.11, 0.38, 0, 0.2, -1] }[part];
+      stump(av.root, new THREE.Vector3(at[0], at[1], at[2]), new THREE.Vector3(at[3], at[4], 0));
+      const bone = new THREE.Mesh(BONE_GEO, BONE_MAT); // the torn end of the piece, bone out
+      bone.rotation.set(Math.random() * 3, 0, Math.random() * 3);
+      piece.add(bone);
+      fling(piece, new THREE.Vector3(Math.random() - 0.5, 0, Math.random() - 0.5));
+    } else { // the body itself: chunks fly off, it gets smaller, then it's gone
+      b.torso++;
+      for (let i = 0; i < 3; i++) {
+        const chunk = new THREE.Group();
+        chunk.add(new THREE.Mesh(STUMP_GEO, STUMP_MAT));
+        if (i === 0) chunk.add(new THREE.Mesh(BONE_GEO, BONE_MAT));
+        chunk.position.copy(where);
+        chunk.scale.setScalar(1.2 + Math.random());
+        fling(chunk, new THREE.Vector3(Math.random() - 0.5, 0, Math.random() - 0.5));
+      }
+      if (b.torso === 1) { // split open: ribs out
+        const gash = new THREE.Mesh(GASH_GEO, GASH_MAT);
+        gash.position.set(0, 0.78, -0.29);
+        av.root.add(gash);
+      }
+      av.root.scale.set(1, 1 - b.torso * 0.22, 1);
+      if (b.torso >= 4) { // nothing left but the mess
+        b.root.parent && b.root.parent.remove(b.root);
+        this.bodies.delete(b.id);
+      }
+    }
+    this.burst(where, null, 30);
+    return where;
   }
 
   pool(x, y, z, size) {
@@ -228,6 +314,7 @@ export class Gore {
       if (o.userData.avatar) o.userData.avatar.dispose(); // shares the player's paint: nothing to free
     }
     this.items = [];
+    this.bodies.clear();
     for (const a of this.anims) if (a.done) a.done();
     this.anims = [];
   }

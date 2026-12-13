@@ -1,7 +1,7 @@
 // Hide & Paint - client entry point.
 import * as THREE from 'three';
 import { buildWorld, resolveCollision, groundHeight, climbAt, mantleTarget, ceilingAt, footDist } from './world.js';
-import { Avatar, cleanLook, DEFAULT_LOOK } from './avatar.js';
+import { Avatar, cleanLook, DEFAULT_LOOK, HAMMER_TIP, SAW_TIPS } from './avatar.js';
 import { LobbyMenu } from './lobby.js';
 import { MAPS, VOTABLE, LOBBY } from './maps/meta.mjs';
 import { Net } from './net.js';
@@ -237,7 +237,7 @@ const hiddenFromMe = (r) => me.role === 'monster' && (isStealthed(r) || isCloake
 // kept between rounds; gear bought in the pre-round shop lasts one round.
 const wallet = { coins: 0, gear: new Set(), uses: {}, ready: false };
 let shopItems = [];
-let monsterItems = []; // the monster shop (hammer hand, chainsaw head): bought once, kept
+let monsterItems = []; // the monster shop (hammer hand, chainsaw hand): bought once, kept
 const SHORT = { flash: 'Flashlight', jump: 'Jump Boots', speed: 'Speed Boots', radar: 'Radar', grenade: 'Grenade', freeze: 'Freeze Gun', cloak: 'Cloak' };
 const ACTIVE = ['radar', 'freeze', 'grenade', 'cloak']; // one-use items, in inventory order
 const inRound = () => game.phase === 'shop' || game.phase === 'hide' || game.phase === 'hunt';
@@ -356,8 +356,11 @@ function monsterGrip(hand, presenting) {
     }
     return false;
   }
+  if (bodyHold && !presenting) { dropBody(); return true; } // desktop: G drops it (VR: let go of grip)
   const t = pickupTarget(hand, presenting);
   if (t) { net.send({ t: 'pickup', id: t.id, hand }); return true; }
+  const b = !bodyHold && bodyTarget(hand, presenting);
+  if (b) { grabBody(b, hand); return true; }
   if (!presenting && !isEscape()) { flashMsg('Get right up close to a hider to grab them (G)', 1500); return true; }
   return false; // VR: grip on something else = climb
 }
@@ -476,6 +479,7 @@ function getRemote(id) {
 function removeRemote(id) {
   const r = remotes.get(id);
   if (!r) return;
+  sfx.sawLoop('r' + id, false);
   scene.remove(r.avatar.root);
   r.avatar.dispose();
   torches.forget(id);
@@ -571,7 +575,7 @@ net.on('game', (m) => {
     r.ownerTag.visible = !!owner; // the admin wears an OWNER tag
     if (r.avatar.limbs !== limbs) r.avatar.setLimbs(limbs);
     if (r.role !== role) { r.role = role; r.avatar.setRole(role); }
-    r.avatar.setGear(eq); // hammer hand / chainsaw head (shown while they're the monster)
+    r.avatar.setGear(eq); // hammer hand / chainsaw hand (shown while they're the monster)
     seen.add(id);
   }
   for (const id of [...remotes.keys()]) if (!seen.has(id)) removeRemote(id);
@@ -655,7 +659,7 @@ net.on('fx', (m) => {
       else { // the body stays where it fell, headless, bone sticking out of the neck
         const x = at.x, z = at.z, feet = m.id === me.id ? rig.position.y : r.g;
         const y = groundHeight(x, z, feet + 0.3, world.colliders);
-        gore.corpse(av, x, y, z, m.id === me.id ? headYaw : r.yaw, { headless: true, limbs: m.limbs });
+        gore.corpse(av, x, y, z, m.id === me.id ? headYaw : r.yaw, { headless: true, limbs: m.limbs, id: m.id });
         gore.burst(_b.set(x, at.y - 0.25, z), null, 14);
       }
     }
@@ -694,7 +698,7 @@ net.on('fx', (m) => {
     if (av) {
       const x = m.at[0] + n[0] * 0.7, z = m.at[2] + n[1] * 0.7;
       const y = groundHeight(x, z, m.at[1], world.colliders);
-      gore.corpse(av, x, y, z, n[0] || n[1] ? Math.atan2(-n[0], -n[1]) : m.yaw || 0, { broken: true, limbs: m.limbs == null ? 15 : m.limbs });
+      gore.corpse(av, x, y, z, n[0] || n[1] ? Math.atan2(-n[0], -n[1]) : m.yaw || 0, { broken: true, limbs: m.limbs == null ? 15 : m.limbs, id: m.id });
     }
   } else if (m.kind === 'smash' || m.kind === 'saw') {
     // monster shop kills: the hammer flattens them, the chainsaw cuts them up
@@ -706,7 +710,7 @@ net.on('fx', (m) => {
       const y = groundHeight(x, z, feet + 0.3, world.colliders);
       const yaw = m.id === me.id ? headYaw : r.yaw;
       if (m.kind === 'smash') {
-        const body = gore.corpse(av, x, y, z, yaw, { broken: true, limbs: m.limbs == null ? 15 : m.limbs });
+        const body = gore.corpse(av, x, y, z, yaw, { broken: true, limbs: m.limbs == null ? 15 : m.limbs, id: m.id });
         body.scale.set(1.25, 0.22, 1.15); // flat as a pancake
         gore.pool(x, y, z, 2.6);
         gore.burst(_b.set(x, y + 0.3, z), null, 40);
@@ -714,7 +718,7 @@ net.on('fx', (m) => {
       } else {
         // the head flies off, the body is torn open
         fx.fling(av.detach('head'), _b.set(Math.random() - 0.5, 1.2, Math.random() - 0.5));
-        gore.corpse(av, x, y, z, yaw, { broken: true, headless: true, limbs: m.limbs == null ? 15 : m.limbs });
+        gore.corpse(av, x, y, z, yaw, { broken: true, headless: true, limbs: m.limbs == null ? 15 : m.limbs, id: m.id });
         gore.burst(_b.set(x, at.y - 0.3, z), null, 60);
         gore.pool(x, y, z, 2.8);
       }
@@ -751,6 +755,8 @@ net.on('snap', (m) => {
     r.flash = s[11] === 1;
     if (r.flash) r.fd.set(s[12], s[13], s[14]);
     r.tG = s[15] || 0;
+    r.sawOn = s[17] === 1; // their chainsaw is running
+    if (s.length > 21 && Math.hypot(s[18], s[19], s[20], s[21]) > 0.5) { (r.tRq || (r.tRq = new THREE.Quaternion())).set(s[18], s[19], s[20], s[21]).normalize(); r.rqAt = performance.now(); }
     if (!r.has) {
       r.has = true;
       r.g = r.tG;
@@ -831,10 +837,11 @@ function teleport(x, z, yaw) {
   rig.updateMatrixWorld(true);
 }
 
-function haptic(intensity, ms) {
+function haptic(intensity, ms, hand) { // hand: 'left' / 'right' (default both)
   const session = renderer.xr.getSession();
   if (!session) return;
   for (const src of session.inputSources) {
+    if (hand && src.handedness !== hand) continue;
     const act = src.gamepad && src.gamepad.hapticActuators && src.gamepad.hapticActuators[0];
     if (act && act.pulse) act.pulse(intensity, ms).catch(() => {});
   }
@@ -1192,7 +1199,7 @@ function updateLocal(dt) {
   // VR: left stick click picks an item, right trigger uses it
   if (presenting && inp.cycleEdge && joined) cycleItem();
   if (inp.muteEdge && joined) toggleMute();
-  if (presenting && inp.triggerEdge && joined && !paint.active && !shop.open && !menu.open && game.phase === 'hunt') {
+  if (presenting && inp.triggerEdge && joined && !paint.active && !shop.open && !menu.open && game.phase === 'hunt' && !(me.role === 'monster' && me.eq & 2)) { // chainsaw: the trigger runs it
     const it = selected || firstItem();
     if (it) useItem(it);
   }
@@ -1245,6 +1252,8 @@ function updateLocal(dt) {
     if (hands.left) hands.left.grip.getWorldQuaternion(myAvatar.hands[0].quaternion).multiply(PALM_IN[0]);
     if (hands.right) hands.right.grip.getWorldQuaternion(myAvatar.hands[1].quaternion).multiply(PALM_IN[1]);
   }
+  updateWeapon(dt, presenting);
+  updateBodies(presenting);
   updateHolding(dt, presenting);
   myAvatar.setFade(performance.now() < myStealthUntil || performance.now() < myCloakUntil ? 0.35 : 1);
 
@@ -1675,6 +1684,14 @@ function updateRemotes(dt) {
       r.r.set(r.head.x + cx * 0.38, r.head.y - 0.3 + Math.sin(t + 2) * 0.18, r.head.z + sz * 0.38);
     }
     r.avatar.setPose(r.head, r.yaw, r.l, r.r, r.g);
+    // their weapon hand turns the way their real hand does (the hammer swings, the saw points)
+    if (r.tRq && r.role === 'monster' && r.avatar.gear && now - r.rqAt < 1000) {
+      if (!r.rq) r.rq = r.tRq.clone();
+      r.rq.slerp(r.tRq, k);
+      r.avatar.hands[1].quaternion.copy(r.rq);
+    }
+    r.avatar.sawOn = r.role === 'monster' && !!(r.avatar.gear & 2) && r.sawOn;
+    sfx.sawLoop('r' + r.id, r.avatar.sawOn, r.r);
   }
 }
 
@@ -1717,6 +1734,128 @@ function grabOrDrop(hand) {
 }
 
 const lastTag = new Map();
+
+// ------------------------------------------------------------ monster weapons (right hand)
+// Hammer: swing it - whatever its head hits at speed is flattened (desktop: click swings it).
+// Chainsaw: hold the trigger to run it; the running bar cuts up monkeys and bodies.
+const HAMMER_SPEED = 2.2; // m/s the hammer head has to be moving to count as a swing
+const weapon = { sawOn: false, speed: 0, prev: new THREE.Vector3(), ok: false, swingAt: -1e9 };
+const _wt = new THREE.Vector3();
+function weaponTips() {
+  const h = myAvatar.hands[1];
+  if (!h.visible) return [];
+  h.updateWorldMatrix(true, false);
+  return (me.eq & 1 ? HAMMER_TIP : SAW_TIPS).map((v) => h.localToWorld(v.clone()));
+}
+function updateWeapon(dt, presenting) {
+  const monster = me.role === 'monster' && joined;
+  const busy = menu.open || paint.active || shop.open || scoreboard.mesh.visible;
+  weapon.sawOn = monster && !!(me.eq & 2) && inp.trigger && !busy && hasArm('r');
+  myAvatar.sawOn = weapon.sawOn;
+  sfx.sawLoop('me', weapon.sawOn);
+  if (weapon.sawOn) haptic(0.12, 30, 'right');
+  // desktop / phone: a click swings the hammer down; the saw points ahead
+  if (!presenting && monster && me.eq & 3) {
+    if (me.eq & 1 && inp.triggerEdge && !busy) weapon.swingAt = performance.now();
+    const k = (performance.now() - weapon.swingAt) / 260;
+    const ang = !(me.eq & 1) ? -0.15 : k >= 1 ? 0.35 : k < 0.6 ? 1.3 - 2.3 * (k / 0.6) : -1 + 1.35 * ((k - 0.6) / 0.4);
+    myAvatar.hands[1].rotation.set(ang, headYaw, 0, 'YXZ');
+  }
+  // VR: how fast the hammer head is moving
+  if (presenting && monster && me.eq & 1) {
+    const tip = weaponTips()[0];
+    if (tip && weapon.ok && dt > 0) weapon.speed += (tip.distanceTo(weapon.prev) / dt - weapon.speed) * Math.min(1, dt * 25);
+    if (tip) { weapon.prev.copy(tip); weapon.ok = true; }
+  } else { weapon.ok = false; weapon.speed = 0; }
+}
+
+// ------------------------------------------------------------ bodies: the monster picks them up and cuts them up
+let bodyHold = null; // { b, hand }
+const bodyCutAt = new Map();
+const _bodyPt = new THREE.Vector3();
+function bodyHoldPoint(hand, presenting, out) {
+  if (presenting) return out.copy(hand === 'l' ? lPos : rPos);
+  return camera.localToWorld(out.set(-0.45, -0.15, -1.1)); // desktop: held out in front, off to the left
+}
+function bodyTarget(hand, presenting) {
+  let best = null, bd = Infinity;
+  const hp = hand === 'l' ? lPos : rPos;
+  for (const b of gore.bodies.values()) {
+    if (b.heldBy) continue;
+    for (const [, p] of gore.parts(b)) {
+      let d;
+      if (presenting) d = hp.distanceTo(p);
+      else {
+        const dx = p.x - head.x, dz = p.z - head.z, dist = Math.hypot(dx, dz), f = Math.hypot(fwd.x, fwd.z) || 1;
+        d = dist < 2.2 && (dx * fwd.x + dz * fwd.z) / (dist * f || 1) > 0.5 ? dist / 4 : Infinity;
+      }
+      if (d < bd) { bd = d; best = b; }
+    }
+  }
+  return bd < 0.55 ? best : null;
+}
+function grabBody(b, hand) {
+  bodyHold = { b, hand };
+  b.heldBy = me.id; b.hand = hand;
+  net.send({ t: 'body', act: 'hold', id: b.id, hand });
+  sfx.grab(); haptic(0.5, 60);
+  flashMsg(renderer.xr.isPresenting ? 'Got a body - let go of grip to drop it' : 'Got a body - G drops it', 2000);
+}
+function dropBody() {
+  if (!bodyHold) return;
+  const b = bodyHold.b;
+  bodyHold = null;
+  b.heldBy = 0;
+  if (!b.root.parent) return;
+  const p = bodyHoldPoint(b.hand, renderer.xr.isPresenting, _bodyPt);
+  const y = groundHeight(p.x, p.z, p.y, world.colliders);
+  gore.lay(b, p.x, y, p.z, headYaw);
+  net.send({ t: 'body', act: 'drop', id: b.id, at: [p.x, y, p.z].map((c) => Math.round(c * 100) / 100), yaw: Math.round(headYaw * 100) / 100 });
+  sfx.drop();
+}
+function cutBody(b, part) {
+  const at = gore.cut(b, part, (obj, dir) => fx.fling(obj, dir));
+  sfx.rip(at.x, at.y, at.z);
+  if (!b.heldBy) gore.pool(b.root.position.x, b.root.position.y, b.root.position.z, 0.8);
+  if (bodyHold && !gore.bodies.has(b.id)) bodyHold = null; // cut to nothing
+}
+function updateBodies(presenting) {
+  if (bodyHold) {
+    const b = bodyHold.b;
+    const gripHeld = bodyHold.hand === 'l' ? inp.gripLHeld : inp.gripRHeld;
+    if (me.role !== 'monster' || !b.root.parent) { dropBody(); bodyHold = null; }
+    else if (presenting && !gripHeld) dropBody();
+    else gore.hang(b, bodyHoldPoint(bodyHold.hand, presenting, _bodyPt), headYaw + Math.PI);
+  }
+  for (const b of gore.bodies.values()) { // carried by someone else: it hangs from their hand
+    if (!b.heldBy || b.heldBy === me.id) continue;
+    const r = remotes.get(b.heldBy);
+    if (!r || r.role !== 'monster') { b.heldBy = 0; gore.lay(b, b.root.position.x, groundHeight(b.root.position.x, b.root.position.z, b.root.position.y + 1, world.colliders), b.root.position.z, 0); continue; }
+    gore.hang(b, b.hand === 'l' ? r.l : r.r, r.yaw + Math.PI);
+  }
+  // the running chainsaw cuts bodies (held or lying there)
+  if (!weapon.sawOn) return;
+  const now = performance.now();
+  const tips = presenting ? weaponTips() : [_bodyPt.copy(head).addScaledVector(fwd, 1.1)];
+  const reach = presenting ? 0.3 : 0.75;
+  for (const b of [...gore.bodies.values()]) {
+    if (now - (bodyCutAt.get(b.id) || 0) < 280) continue;
+    let best = null, bd = reach;
+    for (const [part, p] of gore.parts(b)) for (const t of tips) { const d = t.distanceTo(p); if (d < bd) { bd = d; best = part; } }
+    if (!best) continue;
+    bodyCutAt.set(b.id, now);
+    cutBody(b, best);
+    net.send({ t: 'body', act: 'cut', id: b.id, part: best });
+    haptic(0.8, 80, 'right');
+  }
+}
+net.on('body', (m) => {
+  const b = gore.bodies.get(m.id);
+  if (!b) return;
+  if (m.act === 'hold') { if (bodyHold && bodyHold.b === b) bodyHold = null; b.heldBy = m.from; b.hand = m.hand === 'l' ? 'l' : 'r'; }
+  else if (m.act === 'drop') { b.heldBy = 0; gore.lay(b, m.at[0], m.at[1], m.at[2], m.yaw || 0); }
+  else if (m.act === 'cut') cutBody(b, m.part);
+});
 // Which part of a hider a grab at (x, y, z) lands on: head (top), arms (middle), legs (bottom); left/right from their facing.
 function partAt(r, x, y, z) {
   const rel = (y - r.g) / Math.max(0.5, r.head.y + 0.15 - r.g);
@@ -1821,25 +1960,27 @@ function updateInteraction(now) {
       targets.push({ key: 'd' + it.id, x: it.x, z: it.z, y: 1.3, bottom: 0, top: 1.6, reach: 0.5, msg: { t: 'decoy', id: it.id } });
     }
   }
-  // monster shop gear: 1 = hammer hand (right hand: one hit flattens them), 2 = chainsaw head (touch them with your head)
-  const hammer = !!(me.eq & 1), saw = !!(me.eq & 2);
+  // monster shop gear in the right hand: 1 = hammer (swing it into them), 2 = chainsaw (running: the bar cuts them up)
+  const hammer = !!(me.eq & 1), saw = !!(me.eq & 2) && weapon.sawOn;
+  const tips = presenting && me.eq & 3 ? weaponTips() : [];
+  const swinging = hammer && weapon.speed > HAMMER_SPEED;
   for (const t of targets) {
     if (now - (lastTag.get(t.key) || 0) < 500) continue;
     let hit = null, how = null;
-    if (saw && t.r) {
-      const cy = THREE.MathUtils.clamp(head.y + 0.2, t.bottom + 0.1, t.top);
-      if (Math.hypot(head.x - t.x, head.y + 0.2 - cy, head.z - t.z) < t.reach + 0.4) { hit = head; how = 'saw'; }
-    }
-    if (hit) { /* sawn */ } else if (presenting) {
-      for (const hp of [lPos, rPos]) {
-        const cy = THREE.MathUtils.clamp(hp.y, t.bottom + 0.1, t.top);
-        if (Math.hypot(hp.x - t.x, hp.y - cy, hp.z - t.z) < t.reach + (hammer && hp === rPos ? 0.15 : 0)) {
-          hit = hp;
-          how = hammer && hp === rPos && t.r ? 'smash' : null;
-        }
+    if (t.r && (saw || swinging)) {
+      for (const tp of tips) {
+        const cy = THREE.MathUtils.clamp(tp.y, t.bottom + 0.1, t.top);
+        if (Math.hypot(tp.x - t.x, tp.y - cy, tp.z - t.z) < t.reach) { hit = tp; how = saw ? 'saw' : 'smash'; break; }
       }
-    } else if (inp.triggerEdge) {
+    }
+    if (hit) { /* hammered / sawn */ } else if (presenting) {
+      for (const hp of me.eq & 3 ? [lPos] : [lPos, rPos]) { // the weapon hand doesn't grab
+        const cy = THREE.MathUtils.clamp(hp.y, t.bottom + 0.1, t.top);
+        if (Math.hypot(hp.x - t.x, hp.y - cy, hp.z - t.z) < t.reach) hit = hp;
+      }
+    } else if (inp.triggerEdge || (saw && inp.trigger && t.r)) {
       if (hammer && t.r) how = 'smash'; // desktop: a click swings the hammer
+      if (saw && t.r) how = 'saw';      // desktop: hold the button, the running saw cuts
       const dx = t.x - head.x, dz = t.z - head.z;
       const d = Math.hypot(dx, dz);
       const f = Math.hypot(fwd.x, fwd.z) || 1;
@@ -1962,8 +2103,9 @@ function updateHud(now) {
           color = me.role === 'monster' ? '#ff6a5a' : me.role === 'hider' ? '#7dff8a' : '#aab';
           lines.push(`Sandbox ${fmt(left)}   ·   ${game.hiders} monkey${game.hiders === 1 ? '' : 's'}`);
           if (me.role === 'monster') {
-            const g = [me.eq & 1 ? 'hammer hand' : '', me.eq & 2 ? 'chainsaw head' : ''].filter(Boolean).join(' + ');
-            lines.push(g ? `Your ${g} kills monkeys in one hit` : vr ? 'Grip a monkey to pick it up - or grab its head!' : 'G = pick a monkey up - or click its head!');
+            lines.push(me.eq & 1 ? `Hammer: ${vr ? 'swing it into a monkey' : 'click to swing'}` : me.eq & 2 ? `Chainsaw: hold ${vr ? 'the trigger' : 'the mouse button'} to run it, cut monkeys + bodies`
+              : vr ? 'Grip a monkey to pick it up - or grab its head!' : 'G = pick a monkey up - or click its head!');
+            lines.push(vr ? 'Grip a body to pick it up' : 'G near a body picks it up');
           } else if (me.role === 'hider') lines.push('Monsters can kill you - you get back up after 3s');
           lines.push(`Be a monkey or a monster: ${menuKey}`);
           if (now < myFrozenUntil) { title = `FROZEN ${((myFrozenUntil - now) / 1000).toFixed(1)}s`; color = '#9fe6ff'; }
@@ -2138,7 +2280,8 @@ const r3 = (v) => [Math.round(v.x * 1000) / 1000, Math.round(v.y * 1000) / 1000,
 function sendState(now) {
   if (!me.id || now - lastSend < 66) return;
   lastSend = now;
-  net.send({ t: 's', p: r3(head), y: Math.round(headYaw * 1000) / 1000, l: r3(lPos), r: r3(rPos), f: flashOn ? 1 : 0, fd: r3(flashDir), g: Math.round(rig.position.y * 100) / 100, v: renderer.xr.isPresenting ? 1 : 0 });
+  net.send({ t: 's', p: r3(head), y: Math.round(headYaw * 1000) / 1000, l: r3(lPos), r: r3(rPos), f: flashOn ? 1 : 0, fd: r3(flashDir), g: Math.round(rig.position.y * 100) / 100, v: renderer.xr.isPresenting ? 1 : 0,
+    w: weapon.sawOn ? 1 : 0, rq: me.role === 'monster' && me.eq & 3 ? myAvatar.hands[1].quaternion.toArray().map((c) => Math.round(c * 100) / 100) : undefined });
 }
 
 // Preview options for screenshots/testing: ?dusk=0.8  ?cam=x,z,yaw,pitch (before joining)

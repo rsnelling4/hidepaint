@@ -292,21 +292,25 @@ const hammerGeo = mergeGeometries([
   tint(new THREE.CylinderGeometry(0.047, 0.047, 0.03, 12).rotateZ(Math.PI / 2).translate(0.1, 0, -0.3), 0xb8c2cc), // striking face
   tint(new THREE.SphereGeometry(0.02, 6, 4).translate(0.105, 0.025, -0.28), 0x7a1010),                         // blood
 ]);
-// Chainsaw head: a bar along the top of the head reaching out past the face, the engine at the back.
+// Chainsaw hand: held in the right hand like the hammer, the engine in your fist and the bar
+// pointing where the fingers point (-z). Sizes are before the monster's 1.6x hand scale.
 const sawBarGeo = mergeGeometries([
-  tint(new THREE.BoxGeometry(0.034, 0.09, 0.5).translate(0, 0, -0.22), 0xb8c0c8),                              // bar
-  tint(new THREE.CylinderGeometry(0.045, 0.045, 0.034, 14).rotateZ(Math.PI / 2).translate(0, 0, -0.47), 0xb8c0c8), // rounded tip
-  tint(new THREE.BoxGeometry(0.2, 0.16, 0.24).translate(0, 0.02, 0.1), 0xe07b1a),                                 // engine
-  tint(new THREE.BoxGeometry(0.06, 0.05, 0.16).translate(0, 0.12, 0.1), 0x2a2a2a),                             // top handle
-  tint(new THREE.CylinderGeometry(0.045, 0.045, 0.21, 10).rotateZ(Math.PI / 2).translate(0, 0.0, 0.2), 0x2a2a2a), // pull cord housing
+  tint(new THREE.BoxGeometry(0.02, 0.055, 0.3).translate(0, 0, -0.22), 0xb8c0c8),                                // bar
+  tint(new THREE.CylinderGeometry(0.0275, 0.0275, 0.02, 14).rotateZ(Math.PI / 2).translate(0, 0, -0.37), 0xb8c0c8), // rounded tip
+  tint(new THREE.BoxGeometry(0.09, 0.09, 0.13).translate(0, 0.01, 0.0), 0xe07b1a),                                // engine
+  tint(new THREE.BoxGeometry(0.03, 0.03, 0.09).translate(0, 0.07, 0.0), 0x2a2a2a),                                // top handle
+  tint(new THREE.CylinderGeometry(0.028, 0.028, 0.1, 10).rotateZ(Math.PI / 2).translate(0, 0, 0.06), 0x2a2a2a),  // pull cord housing
 ]);
+// Points along the weapon (hand space) that hit things: the hammer's head, the saw's bar.
+export const HAMMER_TIP = [new THREE.Vector3(0, 0, -0.3)];
+export const SAW_TIPS = [new THREE.Vector3(0, 0, -0.13), new THREE.Vector3(0, 0, -0.25), new THREE.Vector3(0, 0, -0.37)];
 // The chain: teeth along the top and bottom edges (slides along to look like it's running)
-const SAW_PITCH = 0.04;
+const SAW_PITCH = 0.025;
 const sawChainGeo = (() => {
   const parts = [];
-  for (let i = 0; i < 13; i++) {
-    const z = 0.0 - i * SAW_PITCH;
-    for (const s of [1, -1]) parts.push(tint(new THREE.ConeGeometry(0.012, 0.03, 4).rotateX(s > 0 ? 0 : Math.PI).translate(0, s * 0.052, z), 0x3a3a3a));
+  for (let i = 0; i < 12; i++) {
+    const z = -0.08 - i * SAW_PITCH;
+    for (const s of [1, -1]) parts.push(tint(new THREE.ConeGeometry(0.008, 0.02, 4).rotateX(s > 0 ? 0 : Math.PI).translate(0, s * 0.032, z), 0x3a3a3a));
   }
   return mergeGeometries(parts);
 })();
@@ -464,10 +468,9 @@ export class Avatar {
     this.saw.add(new THREE.Mesh(sawBarGeo, accMat));
     this.sawChain = new THREE.Mesh(sawChainGeo, accMat);
     this.saw.add(this.sawChain);
-    this.saw.position.set(0, 0.24, -0.02);
-    this.saw.rotation.x = 0.25; // tipped up a little at the front
     this.saw.visible = false;
-    this.headGroup.add(this.saw);
+    this.sawOn = false; // running (the trigger is held)
+    this.hands[1].add(this.saw);
 
     this.anim = { t: -1, px: 0, pz: 0, vx: 0, vz: 0, move: 0, phase: 0, blinkAt: 2 + Math.random() * 3, seed: Math.random() * 10 };
     // You never see your own body in first person - only your hands.
@@ -519,7 +522,7 @@ export class Avatar {
     this.setGear(this.gear);
   }
 
-  // Monster shop gear that is turned on (bits: 1 hammer hand, 2 chainsaw head). Only the monster shows it.
+  // Monster shop gear that is turned on (bits: 1 hammer hand, 2 chainsaw hand). Only the monster shows it.
   setGear(mask) {
     this.gear = mask | 0;
     const m = this.role === 'monster';
@@ -655,10 +658,11 @@ export class Avatar {
       this.jaw.rotation.x = -(0.04 + snap * 0.12 + a.move * 0.1);
       this.monsterEyes.visible = Math.sin(now * 23 + a.seed * 5) > -0.92;
     }
-    if (this.saw.visible) { // the chain runs and the whole saw buzzes
-      this.sawChain.position.z = -((now * 1.6) % SAW_PITCH);
-      this.saw.position.x = Math.sin(now * 90) * 0.003;
-      this.saw.position.y = 0.24 + Math.sin(now * 77) * 0.003;
+    if (this.saw.visible) { // running: the chain runs and the whole saw buzzes
+      const on = this.sawOn;
+      this.sawChain.position.z = on ? -((now * 1.6) % SAW_PITCH) : 0;
+      this.saw.position.x = on ? Math.sin(now * 90) * 0.003 : 0;
+      this.saw.position.y = on ? Math.sin(now * 77) * 0.003 : 0;
     }
 
     // hands + arms (shoulder -> hand, in root space)
