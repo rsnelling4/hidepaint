@@ -271,6 +271,7 @@ name (or a name with "owner", "admin" or "moderator" in it) joins as "Player".
   remembered on that device.
 - The admin tools are the **ADMIN** tab of the menu. It opens any time, even mid-round (then the other tabs stay locked): **hold B** (VR; a quick tap of B is still paint), **O** (desktop), the **ADMIN** button (phone), or click the ADMIN tab when the menu is open.
 - **PUSH** a player, or **PUSH EVERYONE**: shoves them up and away from you. Nobody gets hurt.
+- **+100** gives a player 100 coins; **+100 COINS (ME)** gives them to you. They keep them like coins they earn.
 - **Your speed**: 1x, 1.5x, 2x, 3x or 5x walking speed (just for you).
 - **KILL** one player, or **KILL EVERYONE ELSE**. Their head comes off. In a round a hider becomes a ghost,
   and killing the monster ends the round (hiders win). In the lobby they get back up.

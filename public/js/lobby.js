@@ -312,8 +312,10 @@ export class LobbyMenu {
     ctx.fillText('Your speed', 40, top + 42);
     ADMIN_SPEEDS.forEach((v, i) => btn(250 + i * 148, top, 134, 62, `${v}x`, { admin: { act: 'speed', speed: v } }, '#2e3a5a', st.adminSpeed === v));
     // everyone
-    btn(40, top + 80, (W - 100) / 2, 62, 'PUSH EVERYONE', { admin: { act: 'pushall' } }, '#2a4a7a');
-    btn(60 + (W - 100) / 2, top + 80, (W - 100) / 2, 62, 'KILL EVERYONE', { admin: { act: 'killall' } }, '#7a1a1a');
+    const third = (W - 120) / 3;
+    btn(40, top + 80, third, 62, 'PUSH EVERYONE', { admin: { act: 'pushall' } }, '#2a4a7a', false, 28);
+    btn(60 + third, top + 80, third, 62, 'KILL EVERYONE', { admin: { act: 'killall' } }, '#7a1a1a', false, 28);
+    btn(80 + third * 2, top + 80, third, 62, '+100 COINS (ME)', { admin: { act: 'coinsme' } }, '#7a5a10', false, 28);
     // players, a page at a time
     const pages = Math.max(1, Math.ceil(players.length / ADMIN_ROWS));
     if (this.adminPage >= pages) this.adminPage = pages - 1;
@@ -328,14 +330,15 @@ export class LobbyMenu {
     }
     y += 52;
     if (!players.length) { ctx.textAlign = 'left'; ctx.fillStyle = '#889'; ctx.font = '28px system-ui, sans-serif'; ctx.fillText('No other players in this room', 40, y + 38); }
-    for (const [id, name, role] of players.slice(this.adminPage * ADMIN_ROWS, (this.adminPage + 1) * ADMIN_ROWS)) {
+    for (const [id, name, role, bot] of players.slice(this.adminPage * ADMIN_ROWS, (this.adminPage + 1) * ADMIN_ROWS)) {
       ctx.textAlign = 'left'; ctx.fillStyle = '#fff'; ctx.font = 'bold 32px system-ui, sans-serif';
-      ctx.fillText(fit(name, 270), 40, y + 38);
+      ctx.fillText(fit(name, 225), 40, y + 38);
       ctx.fillStyle = role === 'monster' ? '#ff6a5a' : role === 'spectator' ? '#889' : '#7dff8a'; ctx.font = '24px system-ui, sans-serif';
-      ctx.fillText(role === 'spectator' ? 'ghost' : role, 320, y + 37);
-      btn(W - 540, y, 150, 54, 'PUSH', { admin: { act: 'push', id } }, '#2a4a7a', false, 28);
-      btn(W - 375, y, 150, 54, 'KILL', { admin: { act: 'kill', id } }, '#7a1a1a', false, 28);
-      btn(W - 210, y, 150, 54, 'BAN', { admin: { act: 'ban', id } }, '#4a1a5a', false, 28);
+      ctx.fillText(role === 'spectator' ? 'ghost' : role, 310, y + 37);
+      if (!bot) btn(W - 556, y, 120, 54, '+100', { admin: { act: 'coins', id } }, '#7a5a10', false, 28); // NPC monkeys have no coins
+      btn(W - 424, y, 120, 54, 'PUSH', { admin: { act: 'push', id } }, '#2a4a7a', false, 28);
+      btn(W - 292, y, 120, 54, 'KILL', { admin: { act: 'kill', id } }, '#7a1a1a', false, 28);
+      btn(W - 160, y, 120, 54, 'BAN', { admin: { act: 'ban', id } }, '#4a1a5a', false, 28);
       y += 62;
     }
     // banned (the newest two; unban them to see more)

@@ -17,6 +17,7 @@ const FAST = process.env.FAST === '1'; // short timers for testing
 const CFG = {
   MIN_PLAYERS: Number(process.env.MIN_PLAYERS) || 2,
   PUSH_SPEED: 9, PUSH_UP: 5,     // admin PUSH: how hard (m/s sideways, m/s up)
+  ADMIN_GIVE: 100, ADMIN_COIN_CAP: 1000000, // admin +100 coins button, and the most anyone can be given up to
   MAX_PLAYERS: 12,               // 1 monster + up to 11 hiders
   COUNTDOWN: FAST ? 2 : 10,      // seconds before a round starts
   VOTE: Number(process.env.VOTE_SECS) || (FAST ? 4 : 30), // lobby: map vote before a match (ends early once everyone voted)
@@ -740,7 +741,7 @@ function join(ws, m) {
 
 // The admin panel's list: players in the admin's room and everyone banned.
 function adminInfo(p) {
-  send(p.ws, { t: 'admin', players: [...p.room.players.values()].filter((o) => o !== p).map((o) => [o.id, o.name, o.role]),
+  send(p.ws, { t: 'admin', players: [...p.room.players.values()].filter((o) => o !== p).map((o) => [o.id, o.name, o.role, o.bot ? 1 : 0]),
     bans: [...bans].map(([id, b]) => [id, b.name]) });
 }
 // Admin kill: the head comes off. In a round a hider becomes a ghost and a killed
@@ -941,6 +942,18 @@ function handle(p, m) {
           broadcast(room, { t: 'fx', kind: 'pushed', id: o.id, by: p.id, v: [r2(dx * CFG.PUSH_SPEED), CFG.PUSH_UP, r2(dz * CFG.PUSH_SPEED)] });
         }
         if (m.act === 'push') { const o = room.players.get(m.id); if (o) send(p.ws, { t: 'event', kind: 'info', msg: `You pushed ${o.name}` }); }
+      } else if (m.act === 'coins' || m.act === 'coinsme') {
+        // give coins (to a player, or to yourself); kept like coins you earn
+        const o = m.act === 'coinsme' ? p : room.players.get(m.id);
+        if (o && !o.bot) {
+          const n = Math.min(CFG.ADMIN_GIVE, CFG.ADMIN_COIN_CAP - o.coins);
+          if (n > 0) {
+            o.coins += n;
+            bank.delete(o.token); bank.set(o.token, o.coins);
+            wallet(o, { gain: n, why: o === p ? 'admin' : 'a gift from the OWNER' });
+            if (o !== p) send(p.ws, { t: 'event', kind: 'info', msg: `You gave ${o.name} ${n} coins` });
+          }
+        }
       } else if (m.act === 'unban') {
         bans.delete(m.ban);
       }
