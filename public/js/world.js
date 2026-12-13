@@ -14,6 +14,7 @@ import { buildHub } from './maps/hub.js';
 import { buildJungle } from './maps/jungle.js';
 import { buildSnow } from './maps/snow.js';
 import { buildBackrooms } from './maps/backrooms.js';
+import { buildSchool } from './maps/school.js';
 
 export { COLORS };
 const FARM_HALF = 46;
@@ -23,7 +24,8 @@ const SPAWNS = MAPS.farm.spawns;
 
 // Build a map by id ('hub', 'farm', 'jungle', 'snow'). Everything it adds lives
 // in one group so the map can be swapped without reloading the page.
-const BUILDERS = { hub: buildHub, farm: buildFarm, jungle: buildJungle, snow: buildSnow, backrooms: buildBackrooms };
+const BUILDERS = { hub: buildHub, farm: buildFarm, jungle: buildJungle, snow: buildSnow, backrooms: buildBackrooms,
+  school: buildSchool, simon: (scene, holder, opts) => buildSchool(scene, holder, { ...opts, simon: true }) };
 // opts.seed: the Backrooms maze is generated from a seed the server picks each round
 export function buildWorld(scene, id = 'hub', opts = {}) {
   if (!BUILDERS[id] && !(MAPS[id] && BUILDERS[MAPS[id].world])) id = 'hub';

@@ -18,6 +18,7 @@ import { EscapeClient } from './escape.js';
 import { TouchControls, isTouchDevice } from './touch.js';
 import { Gore } from './gore.js';
 import { SandboxStand } from './sandbox.js';
+import { ModePanel, teacherSpec, studentSpec, simonSpec, SIMON_CMDS } from './modes.js';
 
 const $ = (id) => document.getElementById(id);
 const UP = new THREE.Vector3(0, 1, 0);
@@ -94,6 +95,8 @@ const fx = new Fx(scene);
 let adminSpeed = 1, adminListAt = 0, adminData = { players: [], bans: [] }; // the ADMIN tab of the menu (admin only)
 const gore = new Gore(scene); // bodies, bones and blood left behind until the round ends
 const stand = new SandboxStand(scene); // sandbox: BE A MONSTER / BE A MONKEY / + NPC MONKEY buttons
+const leaderPanel = new ModePanel(scene);      // school: the teacher's desk panel / Simon Says: Simon's commands
+const quizPanel = new ModePanel(scene, 1009);  // school: a student's pop quiz
 fx.onKeep = (o) => gore.items.push(o); // ripped-off limbs and heads stay where they land
 const escape = new EscapeClient(scene, sfx, fx, { send: (m) => net.send(m), flash: (t, ms) => flashMsg(t, ms), haptic: (a, b) => haptic(a, b) });
 escape.setWorld(world);
@@ -155,6 +158,7 @@ function setLook(part) {
 let autoMenu = true; // open the menu by itself when you arrive in the lobby
 const menuAllowed = () => joined && me.id && (game.phase === 'lobby' || game.phase === 'countdown' || (game.sandbox && game.phase === 'hunt')) && !paint.active && !shop.open; // sandbox: pick your side any time
 function toggleMenu(tab) {
+  if (!tab && isLeader() && !menu.open) { toggleLeaderPanel(); return; } // teacher / Simon: their panel
   if (menu.open) { menu.hide(); sfx.click(); return; }
   if (tab === 'admin' && me.admin && !paint.active && !shop.open) { // the admin's tab opens any time
     updateHead();
@@ -300,8 +304,19 @@ function setHolding(id, hand) {
     flashMsg(renderer.xr.isPresenting ? 'Got one! Let go of grip to THROW (into a wall!) - grab their head with your other hand and PULL to rip it off'
       : 'Got one! G = THROW (aim at a wall!) - 6 = rip their head off', 4500);
   }
+  if (holding.id && !id) lastHeld = { id: holding.id, hand: holding.hand, at: performance.now() }; // see keepBody
   holding.id = id; holding.hand = hand || 'r';
   if (!id) holding.rip = null;
+}
+// You killed the monkey you were carrying: its body stays in your hand.
+let lastHeld = { id: 0, hand: 'r', at: 0 };
+function keepBody(victim, by) {
+  if (by !== me.id || me.role !== 'monster') return;
+  const hand = holding.id === victim ? holding.hand : lastHeld.id === victim && performance.now() - lastHeld.at < 2000 ? lastHeld.hand : null;
+  const b = hand && gore.bodies.get(victim);
+  if (!b || bodyHold) return;
+  if (holding.id === victim) setHolding(0);
+  grabBody(b, hand);
 }
 // Who the monster could pick up right now (VR: near that hand, desktop: in front of you).
 function pickupTarget(hand, presenting) {
@@ -556,6 +571,12 @@ net.on('game', (m) => {
   if (m.map) { game.map = m.map; loadMap(m.map, m.esc && m.esc.seed); }
   game.votes = m.votes || {};
   game.sandbox = !!m.sandbox;
+  game.solo = m.solo || [];
+  const prevMode = game.mode;
+  game.mode = m.mode || '';
+  // school / Simon Says: the leader's panel opens by itself when class starts
+  if (game.mode && m.phase === 'hunt' && (prevPhase !== 'hunt' || prevMode !== game.mode)) setTimeout(() => { if (isLeader() && !leaderPanel.open) toggleLeaderPanel(); }, 600);
+  if (!game.mode || m.phase !== 'hunt') { leaderPanel.hide(); quizPanel.hide(); quiz = null; simonCmd = null; simonActive = null; }
   escape.sync(m.esc);
   const seen = new Set();
   for (const [id, name, role, score, ready, voted, limbs = 15, eq = 0, , owner = 0] of m.players) {
@@ -572,6 +593,7 @@ net.on('game', (m) => {
     }
     const r = getRemote(id);
     r.name = name;
+    r.score = score;
     r.ownerTag.visible = !!owner; // the admin wears an OWNER tag
     if (r.avatar.limbs !== limbs) r.avatar.setLimbs(limbs);
     if (r.role !== role) { r.role = role; r.avatar.setRole(role); }
@@ -661,6 +683,7 @@ net.on('fx', (m) => {
         const y = groundHeight(x, z, feet + 0.3, world.colliders);
         gore.corpse(av, x, y, z, m.id === me.id ? headYaw : r.yaw, { headless: true, limbs: m.limbs, id: m.id });
         gore.burst(_b.set(x, at.y - 0.25, z), null, 14);
+        keepBody(m.id, m.from);
       }
     }
     if (m.id === me.id && m.part !== 'head') {
@@ -725,6 +748,7 @@ net.on('fx', (m) => {
       sfx.rip(x, at.y - 0.5, z);
       if (m.id === me.id) { haptic(1, 400); flashMsg(m.kind === 'smash' ? 'SMASHED!' : 'CHAINSAWED!', 2500); }
       if (m.from === me.id) haptic(1, 200);
+      keepBody(m.id, m.from);
     }
   } else if (m.kind === 'bang') {
     fx.bang(_b.set(m.x, 1.2, m.z));
@@ -885,6 +909,7 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyM') { toggleMute(); return; }
   if (e.code === 'KeyO') { toggleAdmin(); return; } // admin panel (admin only)
   if (e.code === 'Tab') { e.preventDefault(); toggleMenu(); return; }
+  if (quizPanel.open && quiz && /^Digit[1-4]$/.test(e.code)) { answerQuiz(Number(e.code[5]) - 1); return; } // pop quiz: keys 1-4
   // Lobby menu shop tab: 1-7 buy (or refund)
   if (menu.open) {
     const n = /^Digit([1-9])$/.exec(e.code);
@@ -1193,6 +1218,7 @@ function updateLocal(dt) {
   // Radar (monster, once per round, during the hunt)
   if (inp.radarEdge && joined && !paint.active && !shop.open) {
     if (menu.open || (menuAllowed() && presenting)) toggleMenu(); // VR: X opens the lobby menu
+    else if (isLeader()) toggleLeaderPanel();                     // teacher / Simon: X opens their panel
     else useRadar();
   }
   if (inp.adminEdge && joined) { toggleAdmin(); haptic(0.4, 40); }
@@ -1242,8 +1268,9 @@ function updateLocal(dt) {
     if (hands.left) l = hands.left.grip.getWorldPosition(lPos);
     if (hands.right) r = hands.right.grip.getWorldPosition(rPos);
   } else {
-    l = camera.localToWorld(lPos.set(-0.32, -0.4, -0.5));
-    r = camera.localToWorld(holding.id ? rPos.set(0.55, -0.6, -0.95) : rPos.set(0.32, -0.4, -0.5)); // carrying: hold them off to the side
+    const up = keys.has('KeyH'); // H: hands up (Simon Says)
+    l = camera.localToWorld(up ? lPos.set(-0.3, 0.45, -0.25) : lPos.set(-0.32, -0.4, -0.5));
+    r = camera.localToWorld(up ? rPos.set(0.3, 0.45, -0.25) : holding.id ? rPos.set(0.55, -0.6, -0.95) : rPos.set(0.32, -0.4, -0.5)); // carrying: hold them off to the side
   }
   if (!l) lPos.copy(head).y -= 0.5;
   if (!r) rPos.copy(head).y -= 0.5;
@@ -1254,6 +1281,7 @@ function updateLocal(dt) {
   }
   updateWeapon(dt, presenting);
   updateBodies(presenting);
+  updateSimonCheck(presenting);
   updateHolding(dt, presenting);
   myAvatar.setFade(performance.now() < myStealthUntil || performance.now() < myCloakUntil ? 0.35 : 1);
 
@@ -1769,6 +1797,118 @@ function updateWeapon(dt, presenting) {
   } else { weapon.ok = false; weapon.speed = 0; }
 }
 
+// ------------------------------------------------------------ school + Simon Says
+let quiz = null;        // { id, q, choices, until, my, result }
+let quizProg = { n: 0, of: 0 };
+let simonCmd = null;    // a command I'm playing: { id, cmd, says, until, did, sent, start, spun, lastYaw }
+let simonActive = null; // Simon's view of the live command: { cmd, says, until }
+const isLeader = () => !!game.mode && me.role === 'monster' && game.phase === 'hunt';
+function toggleLeaderPanel() {
+  if (leaderPanel.open) { leaderPanel.hide(); sfx.click(); return; }
+  if (menu.open) menu.hide();
+  updateHead();
+  leaderPanel.show(head, fwd, touch.enabled ? 0.85 : 1.15);
+  sfx.pick();
+}
+function answerQuiz(i) {
+  if (!quiz || quiz.my != null || quiz.result || !(i >= 0 && i < quiz.choices.length)) return;
+  quiz.my = i;
+  net.send({ t: 'school', act: 'answer', id: quiz.id, choice: i });
+  sfx.click();
+}
+function leaderAct(a) {
+  sfx.click();
+  if (a.school) net.send({ t: 'school', act: a.school, kind: a.kind, id: a.id });
+  else if (a.simon) net.send({ t: 'simon', act: 'cmd', cmd: a.simon, says: a.says });
+}
+net.on('quiz', (m) => {
+  quiz = { id: m.id, q: m.q, choices: m.choices, until: performance.now() + m.ms, my: null, result: null };
+  quizProg = { n: 0, of: game.hiders };
+  if (world.setBoard) world.setBoard([m.q, m.choices.map((c, i) => `${i + 1}) ${c}`).join('     ')]);
+  sfx.bonus();
+  if (me.role === 'hider') { updateHead(); quizPanel.show(head, fwd, touch.enabled ? 0.8 : 1.0); haptic(0.4, 80); }
+  else flashMsg(`Quiz sent: ${m.q}`, 2500);
+});
+net.on('quizprog', (m) => { if (quiz && m.id === quiz.id) quizProg = { n: m.n, of: m.of }; });
+net.on('quizres', (m) => {
+  if (world.setBoard) world.setBoard(['Answer:', quiz ? quiz.choices[m.answer] : '', m.right.length ? `${m.right.length} got it right!` : 'Nobody got it right...']);
+  if (!quiz || quiz.id !== m.id) return;
+  const right = m.right.includes(me.id);
+  quiz.result = { answer: m.answer, right };
+  if (me.role === 'hider') { right ? sfx.bonus() : sfx.deny(); haptic(right ? 0.4 : 0.8, 120); }
+  const id = m.id;
+  setTimeout(() => { if (quiz && quiz.id === id) { quiz = null; quizPanel.hide(); } }, 3500);
+});
+net.on('simon', (m) => {
+  const now = performance.now();
+  if (m.act === 'cmd') {
+    const label = SIMON_CMDS.find((c) => c[0] === m.cmd)[1];
+    const text = `${m.says ? 'SIMON SAYS: ' : ''}${label}!`;
+    if (world.setBoard) world.setBoard([text]);
+    simonActive = { cmd: m.cmd, says: m.says, until: now + m.ms };
+    flashMsg(text, m.ms);
+    sfx.beep();
+    if (me.role === 'hider') {
+      simonCmd = { id: m.id, cmd: m.cmd, says: m.says, until: now + m.ms, did: false, sent: false, start: head.clone(), spun: 0, lastYaw: headYaw };
+      haptic(0.5, 100);
+    }
+  } else if (m.act === 'res') {
+    simonActive = null;
+    if (m.out.includes(me.id)) { sfx.caught(); haptic(1, 400); flashMsg("You're OUT!", 4000); }
+    else if (me.role === 'hider') { sfx.bonus(); flashMsg('Safe!', 1500); }
+    if (world.setBoard) world.setBoard(['SIMON SAYS', m.out.length ? `${m.out.length} out!` : 'Nobody is out!']);
+  }
+});
+// Did I do what Simon said? Checked every frame while the command is on; sent once at the end.
+function updateSimonCheck(presenting) {
+  const s = simonCmd;
+  if (!s || s.sent) return;
+  const now = performance.now();
+  if (now < s.until) {
+    let doing = false;
+    if (s.cmd === 'jump') doing = !body.grounded;
+    else if (s.cmd === 'crouch') doing = presenting ? camera.position.y < (vrCal.eye || 1.5) * 0.75 : camera.position.y < 1.2;
+    else if (s.cmd === 'hands') doing = lPos.y > head.y + (presenting ? 0.05 : -0.1) && rPos.y > head.y + (presenting ? 0.05 : -0.1);
+    else if (s.cmd === 'spin') {
+      s.spun += Math.abs(Math.atan2(Math.sin(headYaw - s.lastYaw), Math.cos(headYaw - s.lastYaw)));
+      s.lastYaw = headYaw;
+      doing = s.spun > 4.4; // about three quarters of a turn
+    } else if (s.cmd === 'freeze') { if (Math.hypot(head.x - s.start.x, head.z - s.start.z) > 0.3) s.moved = true; }
+    if (doing && !s.did) { s.did = true; haptic(0.3, 40); sfx.pick(); }
+    return;
+  }
+  if (s.cmd === 'freeze') s.did = !s.moved; // "doing" a freeze = not moving
+  s.sent = true;
+  net.send({ t: 'simon', act: 'did', id: s.id, did: s.did });
+}
+function updateModePanels(now) {
+  const panel = quizPanel.open ? quizPanel : leaderPanel.open ? leaderPanel : null;
+  if (!panel) return false;
+  if (leaderPanel.open && !isLeader()) { leaderPanel.hide(); return false; }
+  const src = aimRay();
+  const presenting = renderer.xr.isPresenting;
+  panel.hover = src ? panel.pick(raycaster) : null;
+  if (presenting && src && src !== camera) {
+    if (laser.parent !== src) src.add(laser);
+    const hit = raycaster.intersectObject(panel.mesh, false)[0];
+    laser.scale.z = hit ? hit.distance : 3;
+    laser.material.color.set(0x40c4ff);
+    laser.visible = true;
+  } else laser.visible = false;
+  if (inp.triggerEdge && panel.hover) {
+    if (panel === quizPanel) answerQuiz(panel.hover.answer);
+    else leaderAct(panel.hover);
+  }
+  if (quizPanel.open && quiz) quizPanel.draw(studentSpec({ q: quiz.q, choices: quiz.choices, my: quiz.my, result: quiz.result, left: Math.max(0, quiz.until - now) }));
+  else if (quizPanel.open) quizPanel.hide();
+  if (leaderPanel.open) {
+    const students = [...remotes.values()].filter((r) => r.role === 'hider').map((r) => [r.id, r.name, r.score || 0]);
+    if (game.mode === 'school') leaderPanel.draw(teacherSpec({ quiz: quiz && !quiz.result ? { q: quiz.q, n: quizProg.n, of: quizProg.of || students.length, left: Math.max(0, quiz.until - now) } : null, students, vr: presenting }));
+    else leaderPanel.draw(simonSpec({ active: simonActive && now < simonActive.until + 700 ? { cmd: simonActive.cmd, says: simonActive.says, left: Math.max(0, simonActive.until - now) } : null, left: game.hiders }));
+  }
+  return true;
+}
+
 // ------------------------------------------------------------ bodies: the monster picks them up and cuts them up
 let bodyHold = null; // { b, hand }
 const bodyCutAt = new Map();
@@ -1884,6 +2024,7 @@ function adminAct(a) {
 }
 function updateInteraction(now) {
   if (menu.open && menu.tab === 'admin' && !me.admin) menu.hide();
+  if (!menu.open && updateModePanels(now)) return; // school / Simon Says panels
   if (autoMenu && menuAllowed() && world.id === LOBBY && !menu.open) { autoMenu = false; toggleMenu('map'); }
   if (menu.open) {
     const src = aimRay();
@@ -1903,7 +2044,7 @@ function updateInteraction(now) {
         maps: VOTABLE.map((id) => ({ id, ...MAPS[id] })), votes: game.votes, myVote, inHub: world.id === LOBBY, currentMap: world.id,
         left: game.endsAt - now, phase: game.phase, items: shopItems, coins: wallet.coins, gear: wallet.gear, look, fur,
         vr: presenting, note: now < flash.until ? flash.text : '', players: game.total, min: game.min,
-        sandbox: game.sandbox && game.phase === 'hunt', role: me.role, monsterItems, owned: wallet.owned || [], equip: wallet.equip || [],
+        sandbox: game.sandbox && game.phase === 'hunt', solo: game.solo, role: me.role, monsterItems, owned: wallet.owned || [], equip: wallet.equip || [],
         admin: me.admin, adminData, adminSpeed, lockedTabs: !menuAllowed(),
       });
     }
@@ -2084,6 +2225,25 @@ function updateHud(now) {
         break;
       case 'hunt': {
         const vr = renderer.xr.isPresenting;
+        if (game.mode === 'school') {
+          title = me.role === 'monster' ? 'SCHOOL - YOU ARE THE TEACHER' : 'SCHOOL - STUDENT';
+          color = '#ff9f40';
+          lines.push(`Class ends in ${fmt(left)}   ·   your score ${game.myScore}`);
+          lines.push(me.role === 'monster' ? `Your teacher panel: ${vr ? 'X' : touch.enabled ? 'MENU' : 'Tab'} - give pop quizzes!` : quiz ? 'POP QUIZ! Answer fast' : 'Wait for the teacher\'s pop quiz...');
+          if (now < myFrozenUntil) { title = `DETENTION ${((myFrozenUntil - now) / 1000).toFixed(1)}s`; color = '#9fe6ff'; }
+          break;
+        }
+        if (game.mode === 'simon') {
+          title = me.role === 'monster' ? 'SIMON SAYS - YOU ARE SIMON' : me.role === 'hider' ? 'SIMON SAYS' : 'OUT - watching';
+          color = '#40c4ff';
+          if (simonCmd && now < simonCmd.until) {
+            title = `${simonCmd.says ? 'SIMON SAYS: ' : ''}${SIMON_CMDS.find((c) => c[0] === simonCmd.cmd)[1]}!`;
+            color = simonCmd.says ? '#7dff8a' : '#ffb04d';
+          }
+          lines.push(`${game.hiders} still in   ·   ${fmt(left)} left`);
+          lines.push(me.role === 'monster' ? `Your commands: ${vr ? 'X' : touch.enabled ? 'MENU' : 'Tab'}` : vr ? 'Jump: A · crouch for real · hands up: raise them · spin: turn around' : touch.enabled ? 'JUMP · DUCK · HANDS · spin: drag to turn' : 'Jump: Space · crouch: C · hands up: H · spin: turn with the mouse');
+          break;
+        }
         if (isEscape()) {
           const st = escape.state || { out: [] };
           title = me.role === 'hider' ? 'ESCAPE THE BACKROOMS' : st.out.includes(me.id) ? 'YOU ESCAPED!' : 'CAUGHT';
@@ -2142,7 +2302,7 @@ function updateHud(now) {
   else if (nearCrawl()) lines[3] = renderer.xr.isPresenting ? 'Low tunnel - crouch down to crawl through' : 'Low tunnel - hold C to crawl through';
   else if (me.id && inDarkZone(head.x, head.z) && !flashOn) lines[3] = `It's dark here - flashlight: ${renderer.xr.isPresenting ? 'left trigger' : 'F'}`;
   hud.set(title, color, lines, now < flash.until ? flash.text : '');
-  hud.mesh.visible = !scoreboard.mesh.visible && !shop.open && !menu.open; // the panels show their own messages
+  hud.mesh.visible = !scoreboard.mesh.visible && !shop.open && !menu.open && !leaderPanel.open && !quizPanel.open; // the panels show their own messages
   // Full-view tints: blindfold (monster while hiders hide), grenade flash, freeze-gun ice,
   // falling through the floor (black) / escaping (white) in the Backrooms
   const ev = escape.veil(now);
@@ -2173,7 +2333,7 @@ function voiceInfo(id) {
 function updateTouch() {
   if (!touch.enabled) return;
   touch.update({
-    paint: paint.active, shop: shop.open, menu: menu.open, menuAllowed: menuAllowed(), role: me.role, gear: inRound() ? wallet.gear : new Set(),
+    paint: paint.active, shop: shop.open, menu: menu.open || leaderPanel.open || quizPanel.open, menuAllowed: menuAllowed() || isLeader(), simon: game.mode === 'simon' && me.role === 'hider', role: me.role, gear: inRound() ? wallet.gear : new Set(),
     speed: hasGear('speed') && me.role !== 'spectator', flash: hasGear('flash') && me.role !== 'spectator', flashOn,
     canGrab: !!me.id && (me.role === 'monster' ? !!holding.id || !!pickupTarget('r', false) : !!items.heldBy(me.id) || !!grabTarget()),
     holding: !!holding.id, admin: me.admin,
@@ -2291,7 +2451,7 @@ const preview = {
   cam: qs.has('cam') ? qs.get('cam').split(',').map(Number) : null,
 };
 
-if (qs.has('debug')) window.__hp = { setPitch: (v) => { pitch = v; camera.rotation.x = v; }, net, stand, myBots, vrCal, arms, updateArms, handPush, hands, myAvatar, vrBody, touch, paint, gore, adminAct, get adminData() { return adminData; }, toggleAdmin, get adminSpeed() { return adminSpeed; }, get carry() { return carry; }, get holding() { return holding; }, get flight() { return flight; }, escape, partAt, tag: (id, part) => net.send({ t: 'tag', id, part }), fxCount: () => fx.live.length, get limbs() { return me.limbs; }, menu, menuClick, toggleMenu, vote, loadMap, get world() { return world; }, get look() { return look; }, get myVote() { return myVote; }, voice, roleItems, radar, st: () => ({ myFrozenUntil, myBlindUntil, myCloakUntil, flashOn, now: performance.now() }), shop, wallet, useItem, shopClick, fx, items, grabOrDrop, grabTarget, teleport, me, rig, camera, head, renderer, game, useRadar, scoreboard, body, keys, remotes, toggleFlash: (on) => { flashOn = on; } };
+if (qs.has('debug')) window.__hp = { leaderPanel, quizPanel, get quiz() { return quiz; }, get simonCmd() { return simonCmd; }, setPitch: (v) => { pitch = v; camera.rotation.x = v; }, net, stand, myBots, vrCal, arms, updateArms, handPush, hands, myAvatar, vrBody, touch, paint, gore, adminAct, get adminData() { return adminData; }, toggleAdmin, get adminSpeed() { return adminSpeed; }, get carry() { return carry; }, get holding() { return holding; }, get flight() { return flight; }, escape, partAt, tag: (id, part) => net.send({ t: 'tag', id, part }), fxCount: () => fx.live.length, get limbs() { return me.limbs; }, menu, menuClick, toggleMenu, vote, loadMap, get world() { return world; }, get look() { return look; }, get myVote() { return myVote; }, voice, roleItems, radar, st: () => ({ myFrozenUntil, myBlindUntil, myCloakUntil, flashOn, now: performance.now() }), shop, wallet, useItem, shopClick, fx, items, grabOrDrop, grabTarget, teleport, me, rig, camera, head, renderer, game, useRadar, scoreboard, body, keys, remotes, toggleFlash: (on) => { flashOn = on; } };
 
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {

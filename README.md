@@ -196,6 +196,30 @@ to the lobby.
 - No points or coins are given in the sandbox. Flashlight, speed boots and jump boots are free.
 - Time limit: `SANDBOX_SECS` (default 600).
 
+## School mode
+A classroom: rows of desks and chairs, a chalkboard, windows onto a snowy night, a bulletin
+board, bookshelves and Christmas lights. Needs 2 players. Whoever's turn it is to be the
+monster is the **teacher**; everyone else is a student. Nobody can be hurt. Class lasts 8 minutes.
+
+- **Teacher:** your panel opens by itself (close / open it with **X** in VR, **Tab** on desktop, **MENU** on phones).
+  Give a pop quiz: **MATH + -**, **MATH x ÷**, **TRUE / FALSE** or **SPELLING**. The question goes up on the
+  chalkboard and pops up in front of every student. You see how many have answered, and can end it early.
+  **GOLD STAR** gives a student +25 points and 10 coins; **DETENTION** freezes them for 6 seconds.
+- **Students:** answer within 15 seconds (point + trigger, click, tap, or keys 1-4). Right: +100 points and
+  10 coins; the fastest right answer gets +150. The top student when class ends gets 50 coins.
+
+## Simon Says mode
+The same classroom with the desks cleared away and a stage for Simon. Needs 2 players. The monster is
+**Simon** and picks commands from a panel: **JUMP**, **CROUCH**, **HANDS UP**, **SPIN AROUND** or **FREEZE**,
+each either as "SIMON SAYS ..." or as a trick without it. Everyone has 3.5 seconds:
+
+- "Simon says JUMP": you must jump, or you're out.
+- Just "JUMP!": if you jump, you're out.
+
+How to do each one: VR, jump with A, crouch for real, raise both hands over your head, turn around (stick or
+for real), stand still. Desktop: Space, C, hold H, turn with the mouse, don't move. Phones: JUMP, DUCK, HANDS.
+Last one in wins 50 coins (or whoever is still in after 7 minutes).
+
 ## Monster shop (lobby menu: MONSTER tab)
 
 Monster gear is bought once and kept, and it works whenever you are the monster, in any mode.
@@ -206,7 +230,7 @@ Click an item you own to turn it on or off. **Only one can be on at a time**: tu
 | **Hammer Hand** | 500 | A hammer in your right hand that turns with your real hand. VR: swing it, and whatever the hammer's head hits hard enough is flattened. Desktop: click to swing it. |
 | **Chainsaw Hand** | 1000 | A chainsaw in your right hand. Hold the **trigger** (desktop: hold the mouse button) to start it: the running blade cuts up any monkey it touches. With the chainsaw, the right trigger runs the saw instead of using items. |
 
-**Bodies:** as the monster, **grip** a body to pick it up (desktop: **G**, G again drops it). VR: let go of grip to drop it. A running chainsaw cuts bodies into pieces: the head, then arms and legs, then the body itself, piece by piece. Everyone sees the cuts.
+**Bodies:** kill a monkey you're carrying and its body stays in your hand. As the monster, **grip** a body to pick it up (desktop: **G**, G again drops it). VR: let go of grip to drop it. A running chainsaw cuts bodies into pieces: the head, then arms and legs, then the body itself, piece by piece. Everyone sees the cuts.
 
 Owned gear is kept like coins: per device, for as long as the server keeps running. A redeploy clears it.
 

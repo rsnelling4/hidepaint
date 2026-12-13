@@ -83,6 +83,12 @@ const mapOf = (room) => MAPS[room.map] || MAPS[LOBBY];
 // Escape mode (The Backrooms): everyone vs server-run monsters. See escape.js.
 const isEscape = (room) => mapOf(room).mode === 'escape';
 const isSandbox = (room) => mapOf(room).mode === 'sandbox';
+const isSchool = (room) => mapOf(room).mode === 'school';
+const isSimon = (room) => mapOf(room).mode === 'simon';
+const isLeaderMode = (room) => isSchool(room) || isSimon(room); // one leader (the monster), nobody gets hurt
+const CLASS_SECS = Number(process.env.CLASS_SECS) || (FAST ? 90 : 480);
+const SIMON_SECS = Number(process.env.SIMON_SECS) || (FAST ? 90 : 420);
+const QUIZ_MS = 15000, SIMON_MS = 3500;
 // The Sandbox and the Backrooms can be played alone; the hide-and-seek maps need MIN_PLAYERS.
 const isSoloMap = (id) => !!MAPS[id] && (MAPS[id].mode === 'sandbox' || MAPS[id].mode === 'escape');
 function minNeeded(room) {
@@ -380,6 +386,7 @@ function broadcastGame(room) {
     // [id, name, role, score, ready in the shop, map voted for, limbs left, monster gear on (1 hammer, 2 chainsaw), NPC, owner (the admin)]
     players: [...room.players.values()].map((p) => [p.id, p.name, p.role, p.score, p.ready ? 1 : 0, room.votes.get(p.id) || '', p.limbs, equipMask(p), p.bot ? 1 : 0, p.admin ? 1 : 0]),
     sandbox: isSandbox(room) || undefined,
+    mode: isLeaderMode(room) ? mapOf(room).mode : undefined, // 'school' | 'simon'
   });
 }
 
@@ -392,7 +399,8 @@ function spawnPlayer(p, kind) {
   } else {
     const a = Math.random() * Math.PI * 2;
     const r = S.hider.r0 + Math.random() * (S.hider.r1 - S.hider.r0); // ring around the middle (well, fountain...)
-    send(p.ws, { t: 'spawn', x: S.hider.x + Math.cos(a) * r, z: S.hider.z + Math.sin(a) * r, yaw: Math.random() * Math.PI * 2 });
+    const yaw = isLeaderMode(p.room) ? 0 : Math.random() * Math.PI * 2; // school / Simon Says: face the front
+    send(p.ws, { t: 'spawn', x: S.hider.x + Math.cos(a) * r, z: S.hider.z + Math.sin(a) * r, yaw });
   }
 }
 
@@ -427,6 +435,132 @@ function startSandbox(room) {
   for (const p of room.players.values()) wallet(p);
   broadcast(room, { t: 'event', kind: 'start', msg: 'SANDBOX! Everyone is a monster. Open the menu to become a monkey' });
 }
+// ---------------------------------------------------------------- school + Simon Says
+// One leader (picked like the monster): the teacher / Simon. Everyone else plays.
+// Nobody can be hurt. One round, then back to the lobby.
+function startLeaderMode(room) {
+  room.round = (room.round || 0) + 1;
+  room.winner = null;
+  room.quiz = null; room.simon = null;
+  room.startPlayers = room.players.size - 1; // Simon Says: how many played (a lone player isn't the "last one in")
+  resetItems(room);
+  const lead = pickMonster(room);
+  lead.monsterRound = room.round;
+  for (const p of room.players.values()) {
+    clearGear(p);
+    p.role = p === lead ? 'monster' : 'hider';
+    p.score = 0; p.roundPts = 0; p.roundCoins = 0;
+    p.playedRound = room.round;
+    spawnPlayer(p, p.role === 'monster' ? 'monster' : 'hider');
+  }
+  room.nextBonus = Infinity;
+  room.nextCoin = Infinity;
+  room.radarAt = Infinity;
+  setPhase(room, 'hunt', isSchool(room) ? CLASS_SECS : SIMON_SECS);
+  for (const p of room.players.values()) wallet(p);
+  broadcast(room, { t: 'event', kind: 'start', msg: isSchool(room) ? `${lead.name} is the TEACHER! Class is in session` : `${lead.name} is SIMON! Do what Simon says...` });
+}
+
+const QUIZ_KINDS = ['math1', 'math2', 'tf', 'spell'];
+const TRUE_FALSE = [
+  ['The sun is a star', 0], ['Spiders have 6 legs', 1], ['Water freezes at 0 degrees C', 0], ['A week has 8 days', 1],
+  ['The moon makes its own light', 1], ['Penguins can fly', 1],
+  ['A triangle has 3 sides', 0], ['Fish breathe with gills', 0], ['The Pacific is the biggest ocean', 0], ['Sound travels faster than light', 1],
+  ['Monkeys are mammals', 0], ['10 x 10 = 1000', 1], ['A year has 12 months', 0], ['Plants need sunlight to grow', 0],
+  ['Snakes have legs', 1], ['Earth goes around the sun', 0], ['A spider is an insect', 1], ['Ice is lighter than water', 0], ['The Earth is flat', 1],
+];
+const SPELLING = [
+  ['because', 'becuase', 'becaus', 'beacause'], ['friend', 'freind', 'frend', 'friennd'], ['school', 'skool', 'schol', 'shcool'],
+  ['monkey', 'monkee', 'munkey', 'mokney'], ['banana', 'bananna', 'bannana', 'banan'], ['separate', 'seperate', 'seprate', 'separete'],
+  ['necessary', 'neccessary', 'necesary', 'nesessary'], ['beautiful', 'beutiful', 'beautifull', 'butiful'], ['library', 'libary', 'liberry', 'librery'],
+  ['Wednesday', 'Wensday', 'Wednsday', 'Wendesday'], ['jungle', 'jungel', 'jungal', 'jungl'], ['teacher', 'teecher', 'techer', 'teachur'],
+];
+function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+function makeQuestion(kind) {
+  const R = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
+  const numbers = (ans) => { // the right answer and three close wrong ones
+    const set = new Set([ans]);
+    while (set.size < 4) { const w = ans + R(-10, 10); if (w >= 0 && w !== ans) set.add(w); }
+    const choices = shuffle([...set]).map(String);
+    return { choices, answer: choices.indexOf(String(ans)) };
+  };
+  if (kind === 'math1') {
+    const a = R(2, 30), b = R(2, 30);
+    if (Math.random() < 0.5) return { q: `${a} + ${b} = ?`, ...numbers(a + b) };
+    return { q: `${Math.max(a, b)} - ${Math.min(a, b)} = ?`, ...numbers(Math.max(a, b) - Math.min(a, b)) };
+  }
+  if (kind === 'math2') {
+    const a = R(2, 12), b = R(2, 12);
+    if (Math.random() < 0.5) return { q: `${a} x ${b} = ?`, ...numbers(a * b) };
+    return { q: `${a * b} ÷ ${b} = ?`, ...numbers(a) };
+  }
+  if (kind === 'tf') {
+    const [q, wrong] = TRUE_FALSE[R(0, TRUE_FALSE.length - 1)];
+    return { q: `True or false: ${q}`, choices: ['TRUE', 'FALSE'], answer: wrong };
+  }
+  const words = SPELLING[R(0, SPELLING.length - 1)];
+  const choices = shuffle([...words]);
+  return { q: 'Which one is spelled right?', choices, answer: choices.indexOf(words[0]) };
+}
+function startQuiz(room, teacher, kind) {
+  const q = makeQuestion(kind);
+  room.quiz = { id: (room.quizSeq = (room.quizSeq || 0) + 1), kind, ...q, endsAt: now() + QUIZ_MS, answers: new Map() };
+  broadcast(room, { t: 'quiz', id: room.quiz.id, kind, q: q.q, choices: q.choices, ms: QUIZ_MS, by: teacher.name });
+}
+function updateQuiz(room) {
+  const z = room.quiz;
+  if (!z) return;
+  const kids = [...room.players.values()].filter((p) => p.role === 'hider');
+  if (now() >= z.endsAt || (kids.length && kids.every((p) => z.answers.has(p.id)))) finishQuiz(room);
+}
+// Right answers: +100 points and 10 coins; the fastest right answer +50 more.
+function finishQuiz(room) {
+  const z = room.quiz;
+  room.quiz = null;
+  const right = [...z.answers].filter(([, a]) => a.c === z.answer).sort((a, b) => a[1].t - b[1].t).map(([id]) => id);
+  const wrong = [...z.answers].filter(([, a]) => a.c !== z.answer).map(([id]) => id);
+  right.forEach((id, i) => { const p = room.players.get(id); if (p) { award(p, i === 0 ? 150 : 100); coin(p, 10, 'right answer'); } });
+  const teacher = [...room.players.values()].find((p) => p.role === 'monster');
+  if (teacher) coin(teacher, 5, 'gave a quiz');
+  const first = right.length ? room.players.get(right[0]) : null;
+  broadcast(room, { t: 'quizres', id: z.id, answer: z.answer, right, wrong, fastest: right[0] || 0 });
+  broadcast(room, { t: 'event', kind: 'quiz', msg: `Answer: ${z.choices[z.answer]} - ${right.length} got it right${first ? ` (fastest: ${first.name})` : ''}` });
+  broadcastGame(room);
+}
+function endClass(room) {
+  const kids = [...room.players.values()].filter((p) => p.role === 'hider').sort((a, b) => b.roundPts - a.roundPts);
+  const top = kids[0];
+  if (top && top.roundPts > 0) coin(top, 50, 'top of the class');
+  endRound(room, 'hiders', top && top.roundPts > 0 ? `Class dismissed! Top of the class: ${top.name}` : 'Class dismissed!');
+}
+
+const SIMON_CMDS = ['jump', 'crouch', 'hands', 'spin', 'freeze'];
+// After the command's time (plus a moment for answers to arrive): who got it wrong is out.
+// Simon says X: you had to do it. No "Simon says": you must NOT do it.
+function updateSimon(room) {
+  const s = room.simon;
+  if (!s || now() < s.endsAt + 700) return;
+  room.simon = null;
+  const out = [];
+  for (const p of room.players.values()) {
+    if (p.role !== 'hider') continue;
+    const did = s.did.get(p.id) || false;
+    if (s.says ? !did : did) { p.role = 'spectator'; out.push(p); }
+  }
+  const lead = [...room.players.values()].find((p) => p.role === 'monster');
+  if (lead && out.length) coin(lead, 5 * out.length, 'players out');
+  for (const p of room.players.values()) if (p.role === 'hider') award(p, 20);
+  broadcast(room, { t: 'simon', act: 'res', id: s.id, out: out.map((p) => p.id) });
+  broadcast(room, { t: 'event', kind: 'simon', msg: out.length ? `OUT: ${out.map((p) => p.name).join(', ')}` : 'Nobody is out!' });
+  broadcastGame(room);
+  const left = [...room.players.values()].filter((p) => p.role === 'hider');
+  if (left.length === 1 && room.startPlayers >= 2) {
+    award(left[0], 300);
+    coin(left[0], 50, 'won Simon Says');
+    endRound(room, 'hiders', `${left[0].name} wins Simon Says!`);
+  } else if (left.length === 0) endRound(room, 'monster', 'Everyone is out - Simon wins!');
+}
+
 // Sandbox: switch yourself between monster and monkey.
 function sandboxRole(room, p, role) {
   if (!isSandbox(room) || room.phase !== 'hunt' || (role !== 'monster' && role !== 'hider') || p.role === role) return;
@@ -444,6 +578,7 @@ function sandboxRole(room, p, role) {
 
 function startRound(room) {
   if (isSandbox(room)) { startSandbox(room); return; }
+  if (isLeaderMode(room)) { startLeaderMode(room); return; }
   const list = [...room.players.values()];
   room.round = (room.round || 0) + 1;
   const escape = isEscape(room);
@@ -508,7 +643,8 @@ function checkMatch(room) {
 function endRound(room, winner, msg, matchWinner = null) {
   const escape = isEscape(room);
   room.winner = winner;
-  room.matchOver = !!matchWinner || escape || isSandbox(room); // an escape attempt / a sandbox is one round, then back to the lobby
+  room.matchOver = !!matchWinner || escape || isSandbox(room) || isLeaderMode(room);
+  room.quiz = null; room.simon = null; // an escape attempt / a sandbox is one round, then back to the lobby
   setPhase(room, 'end', CFG.END);
   for (const p of room.players.values()) if (p.playedRound === room.round) coin(p, CFG.COIN_PLAY, 'for playing');
   const rows = [...room.players.values()]
@@ -528,6 +664,13 @@ function endRound(room, winner, msg, matchWinner = null) {
 function checkEnd(room) {
   if (isEscape(room)) return Escape.checkEnd(room, api);
   if (isSandbox(room)) return false; // the sandbox only ends when its time is up
+  if (isLeaderMode(room)) {
+    if (room.phase !== 'hunt') return false;
+    const lead = [...room.players.values()].some((p) => p.role === 'monster');
+    if (!lead) { endRound(room, 'hiders', isSchool(room) ? 'The teacher left - class dismissed!' : 'Simon left - game over!'); return true; }
+    if (![...room.players.values()].some((p) => p.role === 'hider')) { endRound(room, 'monster', isSchool(room) ? 'No students left!' : 'Everyone is out - Simon wins!'); return true; }
+    return false;
+  }
   let hiders = 0, monsters = 0;
   for (const p of room.players.values()) {
     if (p.role === 'hider') hiders++;
@@ -595,6 +738,13 @@ function updateRoom(room) {
         room.nextCoin += CFG.COIN_EVERY * 1000;
         for (const p of room.players.values()) if (p.role === 'hider') coin(p, CFG.COIN_TICK, room.esc ? 'still alive' : 'still hidden');
       }
+      if (isSchool(room)) { updateQuiz(room); if (left <= 0) { endClass(room); break; } }
+      if (isSimon(room)) {
+        updateSimon(room);
+        if (room.phase !== 'hunt') break;
+        if (left <= 0) { const still = [...room.players.values()].filter((p) => p.role === 'hider'); endRound(room, 'hiders', `Time is up! Still in: ${still.map((p) => p.name).join(', ')}`); break; }
+      }
+      if (isLeaderMode(room)) break;
       if (room.esc) {
         if (left <= 0) Escape.timeUp(room, api);
         break;
@@ -842,7 +992,7 @@ function handle(p, m) {
       break;
     }
     case 'tag': {
-      if (room.phase !== 'hunt' || p.role !== 'monster') break;
+      if (room.phase !== 'hunt' || p.role !== 'monster' || isLeaderMode(room)) break; // school / Simon Says: no hurting
       if (now() - p.lastTag < 300 || now() < p.frozenUntil) break;
       const target = room.players.get(m.id);
       if (!target || target.role !== 'hider') break;
@@ -875,6 +1025,47 @@ function handle(p, m) {
       }
       broadcast(room, { t: 'fx', kind: 'rip', id: target.id, part: 'head', from: p.id, limbs: target.limbs });
       catchHider(room, p, target, `${p.name} ripped off ${target.name}'s head! +${CFG.CATCH_PTS}`);
+      break;
+    }
+    // ---- school: the teacher gives quizzes, gold stars and detention; students answer
+    case 'school': {
+      if (!isSchool(room) || room.phase !== 'hunt') break;
+      if (p.role === 'monster') {
+        if (m.act === 'quiz' && !room.quiz && QUIZ_KINDS.includes(m.kind)) startQuiz(room, p, m.kind);
+        else if (m.act === 'end' && room.quiz) finishQuiz(room);
+        else if (m.act === 'star' || m.act === 'detention') {
+          const o = room.players.get(m.id);
+          if (!o || o.role !== 'hider' || now() < (o.teacherAt || 0)) break;
+          o.teacherAt = now() + 8000; // one per student every 8 s
+          if (m.act === 'star') {
+            award(o, 25);
+            coin(o, 10, 'a gold star from the teacher');
+            broadcast(room, { t: 'event', kind: 'star', id: o.id, msg: `${o.name} got a GOLD STAR!` });
+            broadcastGame(room);
+          } else {
+            o.frozenUntil = now() + 6000;
+            broadcast(room, { t: 'fx', kind: 'zap', from: p.id, to: o.pos, hit: o.id, ms: 6000 });
+            broadcast(room, { t: 'event', kind: 'detention', id: o.id, msg: `${o.name} got DETENTION! (frozen 6 s)` });
+          }
+        }
+      } else if (p.role === 'hider' && m.act === 'answer' && room.quiz && m.id === room.quiz.id && !room.quiz.answers.has(p.id)) {
+        const c = Number(m.choice);
+        if (!(c >= 0 && c < room.quiz.choices.length)) break;
+        room.quiz.answers.set(p.id, { c, t: now() });
+        const lead = [...room.players.values()].find((o) => o.role === 'monster');
+        if (lead) send(lead.ws, { t: 'quizprog', id: room.quiz.id, n: room.quiz.answers.size, of: [...room.players.values()].filter((o) => o.role === 'hider').length });
+      }
+      break;
+    }
+    // ---- Simon Says: Simon gives a command; players say whether they did it
+    case 'simon': {
+      if (!isSimon(room) || room.phase !== 'hunt') break;
+      if (m.act === 'cmd' && p.role === 'monster' && !room.simon && SIMON_CMDS.includes(m.cmd)) {
+        room.simon = { id: (room.simonSeq = (room.simonSeq || 0) + 1), cmd: m.cmd, says: !!m.says, endsAt: now() + SIMON_MS, did: new Map() };
+        broadcast(room, { t: 'simon', act: 'cmd', id: room.simon.id, cmd: m.cmd, says: room.simon.says, ms: SIMON_MS });
+      } else if (m.act === 'did' && p.role === 'hider' && room.simon && m.id === room.simon.id) {
+        room.simon.did.set(p.id, !!m.did);
+      }
       break;
     }
     // ---- bodies: the monster carries them and cuts them up (each browser has its own copy: pass it on)
@@ -987,7 +1178,7 @@ function handle(p, m) {
     }
     // ---- the monster picks a hider up (VR: grip near them, desktop: G)
     case 'pickup': {
-      if (room.phase !== 'hunt' || p.role !== 'monster' || room.esc) break;
+      if (room.phase !== 'hunt' || p.role !== 'monster' || room.esc || isLeaderMode(room)) break;
       if (now() < p.frozenUntil || now() < p.blindUntil || holdingWho(room, p.id)) break;
       const target = room.players.get(m.id);
       if (!target || target.role !== 'hider' || holdOf(room, target.id)) break;

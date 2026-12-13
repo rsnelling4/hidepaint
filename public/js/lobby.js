@@ -200,8 +200,9 @@ export class LobbyMenu {
       ctx.fillText('back to the lobby to vote for the next map.', W / 2, top + 232);
       return;
     }
-    const rowH = st.maps.length > 4 ? 106 : st.maps.length > 3 ? 128 : 170, f = rowH / 170; // more maps: shorter cards
     const total = Object.values(st.votes || {}).reduce((a, b) => a + b, 0);
+    if (st.maps.length > 5) { this.drawMapGrid(ctx, st, top, button, total); return; }
+    const rowH = st.maps.length > 4 ? 106 : st.maps.length > 3 ? 128 : 170, f = rowH / 170; // more maps: shorter cards
     st.maps.forEach((m, i) => {
       const y = top + 10 + i * (rowH + 12), mine = st.myVote === m.id, n = (st.votes && st.votes[m.id]) || 0;
       button(30, y, W - 60, rowH, { vote: m.id }, (hv) => {
@@ -226,6 +227,30 @@ export class LobbyMenu {
     });
     ctx.textAlign = 'center'; ctx.fillStyle = '#889'; ctx.font = '24px system-ui, sans-serif';
     ctx.fillText('You can also stand on a glowing map pad in the lobby to vote', W / 2, H - 118);
+  }
+
+  // Lots of maps: two columns of smaller cards.
+  drawMapGrid(ctx, st, top, button, total) {
+    const cw = (W - 80) / 2, ch = 128;
+    st.maps.forEach((m, i) => {
+      const x = 30 + (i % 2) * (cw + 20), y = top + 6 + Math.floor(i / 2) * (ch + 10);
+      const mine = st.myVote === m.id, n = (st.votes && st.votes[m.id]) || 0;
+      button(x, y, cw, ch, { vote: m.id }, (hv) => {
+        ctx.fillStyle = mine ? 'rgba(125, 255, 138, 0.18)' : hv ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.05)';
+        ctx.beginPath(); ctx.roundRect(x, y, cw, ch, 20); ctx.fill();
+        if (mine) { ctx.strokeStyle = '#7dff8a'; ctx.lineWidth = 4; ctx.stroke(); }
+        ctx.fillStyle = m.color; ctx.beginPath(); ctx.roundRect(x + 14, y + 16, 14, ch - 32, 7); ctx.fill();
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#fff'; ctx.font = 'bold 34px system-ui, sans-serif'; ctx.fillText(m.name, x + 42, y + 46, cw - 120);
+        ctx.fillStyle = '#aab'; ctx.font = '20px system-ui, sans-serif';
+        ctx.fillText(m.desc, x + 42, y + 80, cw - 60);
+        ctx.fillText(`${m.size} map${st.solo && st.solo.includes(m.id) ? ' · can play alone' : ''}`, x + 42, y + 108, cw - 60);
+        ctx.textAlign = 'right';
+        ctx.fillStyle = mine ? '#7dff8a' : '#ffe14d'; ctx.font = 'bold 44px system-ui, sans-serif';
+        ctx.fillText(String(n), x + cw - 18, y + 50);
+        if (mine) { ctx.font = 'bold 18px system-ui, sans-serif'; ctx.fillText('YOUR VOTE', x + cw - 18, y + 108); }
+      });
+    });
   }
 
   drawShop(ctx, st, top, button) {

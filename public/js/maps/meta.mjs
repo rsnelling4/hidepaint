@@ -7,10 +7,12 @@
 // items: pick-up props [type, x, z, yaw]
 
 export const LOBBY = 'hub';
-export const VOTABLE = ['farm', 'jungle', 'snow', 'backrooms', 'sandbox'];
+export const VOTABLE = ['farm', 'jungle', 'snow', 'backrooms', 'sandbox', 'school', 'simon'];
 // mode 'escape': everyone works together against server-run monsters (see escape.js);
 // the maze itself is generated from a seed by maps/backrooms-gen.mjs.
 // mode 'sandbox': everyone starts as a monster and can switch to a monkey; no scores, 10 minutes.
+// mode 'school': the monster is the teacher and gives pop quizzes; students score by answering right.
+// mode 'simon': the monster is Simon; do what Simon says (only if Simon says it!) or you're out.
 // world: which map's buildings to use (the sandbox is played in the Jungle Ruins).
 
 export const MAPS = {
@@ -92,6 +94,26 @@ export const MAPS = {
     world: 'jungle',
     half: 32,
     spawns: { monster: { x: 0, z: -26, yaw: Math.PI }, hider: { x: 0, z: 0, r0: 1.5, r1: 6 } },
+    items: [],
+  },
+  school: {
+    name: 'School',
+    desc: 'SCHOOL: the monster is the teacher. Pop quizzes!',
+    size: 'Small',
+    color: '#ff9f40',
+    mode: 'school',
+    half: 9,
+    spawns: { monster: { x: 0, z: -6.8, yaw: Math.PI }, hider: { x: 0, z: 5.6, r0: 0.3, r1: 1.8 } },
+    items: [],
+  },
+  simon: {
+    name: 'Simon Says',
+    desc: 'SIMON SAYS: do it only if Simon says - or you are out!',
+    size: 'Small',
+    color: '#40c4ff',
+    mode: 'simon',
+    half: 9,
+    spawns: { monster: { x: 0, z: -6.1, yaw: Math.PI }, hider: { x: 0, z: 2.5, r0: 0.5, r1: 3.5 } },
     items: [],
   },
 };

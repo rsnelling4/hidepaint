@@ -41,6 +41,7 @@ const MAIN_BTNS = [
   ['crouch', 'DUCK', 'KeyC', 'mid', 'right:196px;bottom:22px', 'toggle'],
   ['grab', 'GRAB', 'KeyG', 'mid', 'right:104px;bottom:150px', 'tap'],
   ['head', 'HEAD', 'Digit6', 'mid', 'right:196px;bottom:110px', 'tap'],
+  ['hands', 'HANDS', 'KeyH', 'mid', 'right:196px;bottom:198px'], // Simon Says: hands up (hold)
   // paint booth
   ['fill', 'FILL', 'KeyF', 'mid', 'right:24px;bottom:118px', 'tap'],
   ['brush', 'BRUSH', 'KeyB', 'mid', 'right:104px;bottom:150px', 'tap'],
@@ -241,6 +242,7 @@ export class TouchControls {
     show('grab', playing && s.canGrab);
     this.btns.grab.textContent = s.holding ? 'THROW' : 'GRAB';
     show('head', playing && s.holding);
+    show('hands', playing && s.simon);
     show('fill', s.paint); show('brush', s.paint); show('spinL', s.paint); show('spinR', s.paint);
     show('menu', s.menu || s.menuAllowed);
     show('ready', s.shop);
