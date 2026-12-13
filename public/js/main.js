@@ -17,6 +17,7 @@ import { Voice } from './voice.js';
 import { EscapeClient } from './escape.js';
 import { TouchControls, isTouchDevice } from './touch.js';
 import { Gore } from './gore.js';
+import { SandboxStand } from './sandbox.js';
 import { AdminPanel } from './admin.js';
 
 const $ = (id) => document.getElementById(id);
@@ -78,6 +79,9 @@ function loadMap(id, seed) {
   body.vy = 0; body.climb = null; body.mantle = null;
   if (id === LOBBY) autoMenu = true;
   escape.setWorld(world);
+  stand.visible = MAPS[id].mode === 'sandbox';
+  if (stand.visible) stand.place(0, 7.5, Math.PI); // the sandbox button stand, facing the middle
+  if (!stand.visible) myBots.clear();
 }
 const isEscape = () => !!(MAPS[world.id] && MAPS[world.id].mode === 'escape');
 const hud = new Hud(camera);
@@ -91,6 +95,7 @@ const fx = new Fx(scene);
 const adminPanel = new AdminPanel(scene); // only ever opens for the admin
 let adminSpeed = 1, adminListAt = 0;
 const gore = new Gore(scene); // bodies, bones and blood left behind until the round ends
+const stand = new SandboxStand(scene); // sandbox: BE A MONSTER / BE A MONKEY / + NPC MONKEY buttons
 fx.onKeep = (o) => gore.items.push(o); // ripped-off limbs and heads stay where they land
 const escape = new EscapeClient(scene, sfx, fx, { send: (m) => net.send(m), flash: (t, ms) => flashMsg(t, ms), haptic: (a, b) => haptic(a, b) });
 escape.setWorld(world);
@@ -176,7 +181,8 @@ function menuClick(a) {
     return;
   }
   if ('skin' in a || 'hat' in a || 'extra' in a) setLook(a);
-  if (a.side) { net.send({ t: 'sbrole', role: a.side }); sfx.pick(); }                       // sandbox: monkey / monster
+  if (a.side) { net.send({ t: 'sbrole', role: a.side }); sfx.pick(); }
+  if (a.addbot) { net.send({ t: 'addbot' }); sfx.pick(); }                       // sandbox: monkey / monster
   if (a.mbuy) { net.send({ t: 'mbuy', item: a.mbuy }); sfx.click(); }                        // monster shop
   if (a.equip) { net.send({ t: 'mequip', item: a.equip, on: a.on }); sfx.click(); }
   if (a.resetSize) {
@@ -542,7 +548,7 @@ net.on('game', (m) => {
   }
   for (const id of [...remotes.keys()]) if (!seen.has(id)) removeRemote(id);
   if (world.setVotes) world.setVotes(game.votes, myVote);
-  voice.sync(me.id, m.players.map((p) => p[0]));
+  voice.sync(me.id, m.players.filter((p) => !p[8]).map((p) => p[0])); // not the NPC monkeys
   if (me.role !== prevRole) {
     myAvatar.setRole(me.role);
     if ((me.role === 'monster' || me.role === 'spectator') && paint.active) paint.close();
@@ -639,6 +645,7 @@ net.on('fx', (m) => {
     if (m.by === me.id) setHolding(m.id, m.hand);
     if (m.id !== me.id && m.by !== me.id) sfx.swipe();
   } else if (m.kind === 'release' || m.kind === 'thrown') {
+    if (m.kind === 'thrown' && myBots.has(m.id)) myBots.get(m.id).flight = { v: new THREE.Vector3().fromArray(m.v), until: now + 3500 }; // my NPC monkey
     if (m.id === me.id) {
       setCarried(0);
       if (m.kind === 'thrown') { flight = { v: new THREE.Vector3().fromArray(m.v), until: now + 3500 }; sfx.swipe(); haptic(1, 200); flashMsg('THROWN!', 1500); }
@@ -712,7 +719,6 @@ net.on('snap', (m) => {
     r.flash = s[11] === 1;
     if (r.flash) r.fd.set(s[12], s[13], s[14]);
     r.tG = s[15] || 0;
-    r.avatar.setLegless(s[16] === 1); // VR player: no legs
     if (!r.has) {
       r.has = true;
       r.g = r.tG;
@@ -729,7 +735,7 @@ net.on('items', (m) => {
   if (!before && after) { sfx.grab(); haptic(0.5, 60); flashMsg(after.info.wear ? `Wearing: ${after.info.name}. Crouch to hide!` : `Holding: ${after.info.name}`, 2500); }
   else if (before && !after) sfx.drop();
 });
-net.on('leave', (m) => removeRemote(m.id));
+net.on('leave', (m) => { removeRemote(m.id); myBots.delete(m.id); });
 
 // Monster's radar sweep result: positions only ever come to the monster.
 function startStealth(ms) {
@@ -1204,7 +1210,6 @@ function updateLocal(dt) {
   }
   if (!l) lPos.copy(head).y -= 0.5;
   if (!r) rPos.copy(head).y -= 0.5;
-  myAvatar.setLegless(presenting);
   myAvatar.setPose(head, headYaw, l, r, rig.position.y);
   if (presenting) { // your hands turn with the controllers, palms facing in
     if (hands.left) hands.left.grip.getWorldQuaternion(myAvatar.hands[0].quaternion).multiply(PALM_IN[0]);
@@ -1253,6 +1258,129 @@ function gripPress(hand, presenting) {
     }
   }
   grabOrDrop(hand);
+}
+
+// ------------------------------------------------------------ sandbox: the button stand
+// VR: push a button with your hand. Desktop / phone: aim at it and click / tap.
+function updateStand(now) {
+  if (!stand.visible) return;
+  stand.update(now);
+  if (!joined || !me.id || !game.sandbox || game.phase !== 'hunt' || menu.open || adminPanel.open || paint.active) return;
+  let id = null;
+  if (renderer.xr.isPresenting) id = stand.touch(lPos) || stand.touch(rPos);
+  else if (inp.triggerEdge && aimRay()) id = stand.pick(raycaster);
+  if (!id || !stand.press(id, now)) return;
+  sfx.click();
+  haptic(0.6, 60);
+  if (id === 'bot') net.send({ t: 'addbot' });
+  else if (id === me.role) flashMsg(`You are already a ${id === 'monster' ? 'monster' : 'monkey'}`, 1500);
+  else net.send({ t: 'sbrole', role: id });
+}
+
+// ------------------------------------------------------------ sandbox: NPC monkeys
+// The server treats them like players; the browser that added one moves it (it knows
+// the walls): wander, run from monsters, dangle when carried, fly when thrown.
+const myBots = new Map(); // id -> state, for the bots this browser moves
+let botsSentAt = 0;
+const BOT_EYE = 1.45;
+const _bh = new THREE.Vector3();
+const r100 = (v) => Math.round(v * 100) / 100;
+function newBot(x, z) {
+  return { x, z, feet: groundHeight(x, z, 0.5, world.colliders), yaw: Math.random() * 7, dir: Math.random() * 7, speed: 0, turnAt: 0, idle: false, flight: null, dead: false, carried: false, phase: Math.random() * 7 };
+}
+function botSpawn(b) {
+  const S = (MAPS[world.id] || MAPS[LOBBY]).spawns.hider, a = Math.random() * Math.PI * 2, r = S.r0 + Math.random() * (S.r1 - S.r0);
+  Object.assign(b, newBot(S.x + Math.cos(a) * r, S.z + Math.sin(a) * r));
+}
+net.on('bot', (m) => {
+  if (m.owner === me.id) { if (!myBots.has(m.id)) myBots.set(m.id, newBot(m.x, m.z)); }
+  else myBots.delete(m.id);
+});
+
+function stepBotAI(b, r, dt, now) {
+  let mx = 0, mz = 0, md = 14; // the nearest monster
+  const near = (x, z) => { const d = Math.hypot(x - b.x, z - b.z); if (d < md) { md = d; mx = x; mz = z; } };
+  if (me.role === 'monster') near(head.x, head.z);
+  for (const o of remotes.values()) if (o.role === 'monster' && o.has) near(o.head.x, o.head.z);
+  let speed;
+  if (md < 14) { // run away (zig-zagging a bit)
+    if (now > b.turnAt) { b.dir = Math.atan2(b.x - mx, b.z - mz) + (Math.random() - 0.5) * 0.9; b.turnAt = now + 350 + Math.random() * 450; b.idle = false; }
+    speed = 3.3;
+  } else { // wander about, stopping now and then
+    if (now > b.turnAt) { b.dir = Math.random() * Math.PI * 2; b.turnAt = now + 1500 + Math.random() * 3000; b.idle = Math.random() < 0.3; }
+    speed = b.idle ? 0 : 1.3;
+  }
+  const lim = r.avatar.limbs == null ? 15 : r.avatar.limbs;
+  speed *= [0.45, 0.72, 1][((lim >> 2) & 1) + ((lim >> 3) & 1)]; // lost legs: slower
+  const p = { x: b.x + Math.sin(b.dir) * speed * dt, z: b.z + Math.cos(b.dir) * speed * dt };
+  resolveCollision(p, 0.3, world.colliders, b.feet, BOT_EYE);
+  const moved = Math.hypot(p.x - b.x, p.z - b.z);
+  if (speed > 0 && moved < speed * dt * 0.3) { b.dir += (Math.random() < 0.5 ? 1 : -1) * (1.2 + Math.random()); b.turnAt = now + 700; } // bumped into something
+  if (moved > 1e-4) b.yaw = Math.atan2(-(p.x - b.x), -(p.z - b.z));
+  b.x = p.x; b.z = p.z;
+  b.feet = groundHeight(b.x, b.z, b.feet, world.colliders);
+  b.speed = dt > 0 ? moved / dt : 0;
+}
+
+function stepBotFlight(id, b, dt, now) {
+  const f = b.flight;
+  const n = Math.min(12, Math.ceil(Math.hypot(f.v.x, f.v.z) * dt / 0.08) || 1);
+  for (let i = 0; i < n && b.flight; i++) {
+    const h = dt / n;
+    const p = { x: b.x + f.v.x * h, z: b.z + f.v.z * h }, wx = p.x, wz = p.z;
+    resolveCollision(p, 0.3, world.colliders, b.feet, BOT_EYE);
+    const pushed = Math.hypot(p.x - wx, p.z - wz);
+    b.x = p.x; b.z = p.z;
+    f.v.y -= 14 * h;
+    b.feet += f.v.y * h;
+    if (pushed > 1e-3) {
+      if (Math.hypot(f.v.x, f.v.z) > SPLAT_SPEED && now < f.until) { // into a wall, hard
+        net.send({ t: 'botsplat', id, at: [b.x, b.feet + 1.1, b.z].map(r100), n: [(p.x - wx) / pushed, (p.z - wz) / pushed].map(r100) });
+        b.flight = null;
+        return;
+      }
+      f.v.x *= 0.2; f.v.z *= 0.2;
+    }
+    const g = groundHeight(b.x, b.z, b.feet + 0.3, world.colliders);
+    if (b.feet <= g && f.v.y < 0) { b.feet = g; b.flight = null; }
+  }
+}
+
+function updateBots(dt, now) {
+  if (!myBots.size) return;
+  if (!game.sandbox) { myBots.clear(); return; }
+  const rows = [];
+  for (const [id, b] of myBots) {
+    const r = remotes.get(id);
+    if (!r) continue;
+    if (r.role === 'spectator') { b.dead = true; continue; } // dead: back up in a moment
+    if (b.dead) botSpawn(b);
+    if (r.heldBy) { // carried by a monster: dangle from its hand, flailing
+      if (!holderHand(r.heldBy, r.holdHand || 'r', _bh)) continue;
+      b.x = _bh.x; b.z = _bh.z; b.feet = Math.max(0, _bh.y + 0.15 - BOT_EYE);
+      b.flight = null; b.carried = true; b.speed = 0;
+      b.phase += dt * 14;
+    } else if (b.flight) {
+      b.carried = false;
+      stepBotFlight(id, b, dt, now);
+      b.phase += dt * 10;
+    } else {
+      b.carried = false;
+      stepBotAI(b, r, dt, now);
+      b.phase += dt * (2 + b.speed * 3);
+    }
+    // hands: swing when running, flail when carried / flying
+    const s = Math.sin(b.phase), fx = -Math.sin(b.yaw), fz = -Math.cos(b.yaw), rx = Math.cos(b.yaw), rz = -Math.sin(b.yaw);
+    const wild = b.carried || b.flight, hy = b.feet + (wild ? 1.45 + s * 0.25 : 0.85);
+    const sw = wild ? 0.1 : 0.18 * Math.min(1, b.speed / 3);
+    rows.push([id, b.x, b.feet + BOT_EYE, b.z, b.yaw, b.feet,
+      b.x - rx * 0.36 + fx * sw * s, hy, b.z - rz * 0.36 + fz * sw * s,
+      b.x + rx * 0.36 - fx * sw * s, wild ? b.feet + 1.45 - s * 0.25 : hy, b.z + rz * 0.36 - fz * sw * s]);
+  }
+  if (rows.length && now - botsSentAt > 66) {
+    botsSentAt = now;
+    net.send({ t: 'bots', b: rows.map((row) => row.map(r100)) });
+  }
 }
 
 // ------------------------------------------------------------ VR: move with your arms
@@ -2008,7 +2136,7 @@ const preview = {
   cam: qs.has('cam') ? qs.get('cam').split(',').map(Number) : null,
 };
 
-if (qs.has('debug')) window.__hp = { vrCal, arms, updateArms, handPush, hands, myAvatar, vrBody, touch, paint, gore, adminPanel, adminAct, toggleAdmin, get adminSpeed() { return adminSpeed; }, get carry() { return carry; }, get holding() { return holding; }, get flight() { return flight; }, escape, partAt, tag: (id, part) => net.send({ t: 'tag', id, part }), fxCount: () => fx.live.length, get limbs() { return me.limbs; }, menu, menuClick, toggleMenu, vote, loadMap, get world() { return world; }, get look() { return look; }, get myVote() { return myVote; }, voice, roleItems, radar, st: () => ({ myFrozenUntil, myBlindUntil, myCloakUntil, flashOn, now: performance.now() }), shop, wallet, useItem, shopClick, fx, items, grabOrDrop, grabTarget, teleport, me, rig, camera, head, renderer, game, useRadar, scoreboard, body, keys, remotes, toggleFlash: (on) => { flashOn = on; } };
+if (qs.has('debug')) window.__hp = { setPitch: (v) => { pitch = v; camera.rotation.x = v; }, net, stand, myBots, vrCal, arms, updateArms, handPush, hands, myAvatar, vrBody, touch, paint, gore, adminPanel, adminAct, toggleAdmin, get adminSpeed() { return adminSpeed; }, get carry() { return carry; }, get holding() { return holding; }, get flight() { return flight; }, escape, partAt, tag: (id, part) => net.send({ t: 'tag', id, part }), fxCount: () => fx.live.length, get limbs() { return me.limbs; }, menu, menuClick, toggleMenu, vote, loadMap, get world() { return world; }, get look() { return look; }, get myVote() { return myVote; }, voice, roleItems, radar, st: () => ({ myFrozenUntil, myBlindUntil, myCloakUntil, flashOn, now: performance.now() }), shop, wallet, useItem, shopClick, fx, items, grabOrDrop, grabTarget, teleport, me, rig, camera, head, renderer, game, useRadar, scoreboard, body, keys, remotes, toggleFlash: (on) => { flashOn = on; } };
 
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
@@ -2019,6 +2147,8 @@ renderer.setAnimationLoop(() => {
   updateLocal(dt);
   updateRemotes(dt);
   updateInteraction(now);
+  updateStand(now);
+  updateBots(dt, now);
   updatePads(now);
   menu.update(now);
   updateItems(now);

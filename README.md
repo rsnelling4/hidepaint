@@ -186,6 +186,12 @@ to the lobby.
 - Monsters can only kill monkeys, never other monsters. All the usual monster moves work: rip limbs, carry,
   throw into walls, pull heads off.
 - A dead monkey gets back up as a monkey after 3 seconds.
+- **Button stand** in the middle of the map: red **BE A MONSTER**, green **BE A MONKEY**, yellow **+ NPC MONKEY**.
+  VR: push a button with your hand. Desktop: look at it and click. Phone: tap it.
+- **NPC monkeys** (up to 6) wander about and run from monsters. They can be ripped, carried, thrown into walls,
+  hammered and chainsawed, and they get back up like players. The browser of whoever added one moves it (it
+  knows where the walls are). If that player leaves, someone else takes it over. They are removed when the
+  sandbox ends.
 - No points or coins are given in the sandbox. Flashlight, speed boots and jump boots are free.
 - Time limit: `SANDBOX_SECS` (default 600).
 
@@ -215,7 +221,7 @@ Everything is generated in code (no downloaded models or image files):
 ## Controls
 | | Quest controllers | Desktop (for testing) |
 |---|---|---|
-| Move | Your arms: touch the ground or a wall, push off, let go to fling yourself (no legs in VR). Ground too far or close? Lobby menu (X) > LOOK > RESET SIZE while standing straight | WASD |
+| Move | Your arms: touch the ground or a wall, push off, let go to fling yourself. Ground too far or close? Lobby menu (X) > LOOK > RESET SIZE while standing straight | WASD |
 | Sprint (needs speed boots; short burst, then recharges) | Swing your arms while moving | Hold Shift |
 | Turn | Right stick (snap) | Mouse (click to capture) |
 | Crouch / hide in bushes | Crouch in real life | Hold C |

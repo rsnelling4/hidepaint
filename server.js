@@ -226,8 +226,57 @@ function voteCounts(room) {
   for (const [pid, id] of room.votes) if (room.players.has(pid)) counts[id] = (counts[id] || 0) + 1;
   return counts;
 }
+// ---------------------------------------------------------------- NPC monkeys (sandbox)
+// A bot is a player with no connection. The player who added it moves it (their browser
+// knows the walls) and sends its position; if they leave, someone else takes it over.
+const MAX_BOTS = 6;
+const deadSocket = { readyState: 3, send() {}, close() {} };
+let botSeq = 0;
+function addBot(room, owner) {
+  if (!isSandbox(room) || room.phase !== 'hunt') return;
+  const bots = [...room.players.values()].filter((o) => o.bot);
+  if (bots.length >= MAX_BOTS) { send(owner.ws, { t: 'event', kind: 'deny', msg: `Already ${MAX_BOTS} NPC monkeys` }); return; }
+  if (room.players.size >= CFG.MAX_PLAYERS) { send(owner.ws, { t: 'event', kind: 'deny', msg: 'The room is full' }); return; }
+  const id = nextId++;
+  const S = mapOf(room).spawns.hider, a = Math.random() * Math.PI * 2, r = S.r0 + Math.random() * (S.r1 - S.r0);
+  const x = S.x + Math.cos(a) * r, z = S.z + Math.sin(a) * r;
+  const b = {
+    id, ws: deadSocket, room, bot: true, owner: owner.id,
+    name: `NPC Monkey ${++botSeq % 100}`, admin: false, ip: '',
+    role: 'hider', look: { skin: Math.floor(Math.random() * LOOK_MAX.skin), hat: Math.floor(Math.random() * LOOK_MAX.hat), extra: 0 },
+    pos: [x, 1.5, z], yaw: 0, l: [x, 1, z], r: [x, 1, z], paint: null,
+    lastTag: 0, score: 0, roundPts: 0, roundCoins: 0, playedRound: room.round,
+    token: 'bot' + id, limbs: ALL_LIMBS, ripSafeUntil: 0,
+    owned: new Set(), equip: new Set(), coins: 0, gear: new Set(), uses: {}, ready: true,
+    cloakUntil: 0, frozenUntil: 0, blindUntil: 0, flash: false, fd: [0, 0, -1], g: 0, stealthUntil: 0, monsterRound: Infinity,
+  };
+  room.players.set(id, b);
+  broadcast(room, { t: 'look', id, look: b.look });
+  broadcast(room, { t: 'bot', id, owner: owner.id, x, z });
+  broadcast(room, { t: 'event', kind: 'join', msg: `${owner.name} added ${b.name}` });
+  broadcastGame(room);
+}
+function removeBots(room) {
+  for (const b of [...room.players.values()].filter((o) => o.bot)) {
+    release(room, b.id);
+    room.players.delete(b.id);
+    broadcast(room, { t: 'leave', id: b.id });
+  }
+}
+// The bot's owner left: hand its bots to another player (or remove them if nobody is left).
+function rehomeBots(room, leaverId) {
+  const human = [...room.players.values()].find((o) => !o.bot && o.id !== leaverId);
+  for (const b of room.players.values()) {
+    if (!b.bot || b.owner !== leaverId) continue;
+    if (!human) continue;
+    b.owner = human.id;
+    broadcast(room, { t: 'bot', id: b.id, owner: human.id, x: b.pos[0], z: b.pos[2] });
+  }
+}
+
 // Back to the lobby hub to vote for the next map.
 function goLobby(room) {
+  removeBots(room);
   room.votes.clear();
   setMap(room, LOBBY, false);
   for (const p of room.players.values()) {
@@ -314,7 +363,7 @@ function broadcastGame(room) {
     votes: room.map === LOBBY ? voteCounts(room) : null,
     esc: isEscape(room) ? Escape.state(room) : undefined, // the Backrooms: maze seed, keys found, tripped wires, who got out
     // [id, name, role, score, ready in the shop, map voted for, limbs left, monster gear on (1 hammer, 2 chainsaw)]
-    players: [...room.players.values()].map((p) => [p.id, p.name, p.role, p.score, p.ready ? 1 : 0, room.votes.get(p.id) || '', p.limbs, equipMask(p)]),
+    players: [...room.players.values()].map((p) => [p.id, p.name, p.role, p.score, p.ready ? 1 : 0, room.votes.get(p.id) || '', p.limbs, equipMask(p), p.bot ? 1 : 0]),
     sandbox: isSandbox(room) || undefined,
   });
 }
@@ -807,6 +856,31 @@ function handle(p, m) {
       break;
     }
     // ---- sandbox: become a monkey / a monster
+    // ---- sandbox: add an NPC monkey (you move it), and its position updates
+    case 'addbot':
+      addBot(room, p);
+      break;
+    case 'bots': { // [[id, head xyz, yaw, feet, left hand xyz, right hand xyz], ...]
+      if (!Array.isArray(m.b)) break;
+      for (const row of m.b.slice(0, MAX_BOTS)) {
+        if (!Array.isArray(row) || row.length !== 12 || !row.every(isNum)) continue;
+        const b = room.players.get(row[0]);
+        if (!b || !b.bot || b.owner !== p.id) continue;
+        b.pos = [row[1], row[2], row[3]]; b.yaw = row[4]; b.g = Math.max(0, Math.min(12, row[5]));
+        b.l = [row[6], row[7], row[8]]; b.r = [row[9], row[10], row[11]];
+      }
+      break;
+    }
+    case 'botsplat': { // a thrown NPC monkey hit a wall (its owner's browser saw it)
+      const b = room.players.get(m.id);
+      if (!b || !b.bot || b.owner !== p.id || room.phase !== 'hunt' || b.role !== 'hider' || !(now() < b.thrownUntil)) break;
+      b.thrownUntil = 0;
+      const by = room.players.get(b.thrownBy);
+      const n = Array.isArray(m.n) && m.n.length === 2 && m.n.every(isNum) ? m.n.map(r2) : null;
+      broadcast(room, { t: 'fx', kind: 'splat', id: b.id, at: isVec(m.at) ? m.at.map(r2) : b.pos, n, limbs: b.limbs, yaw: r2(b.yaw) });
+      if (by && by.role === 'monster') catchHider(room, by, b, `${by.name} threw ${b.name} into a wall!`);
+      break;
+    }
     case 'sbrole':
       sandboxRole(room, p, m.role);
       break;
@@ -842,7 +916,7 @@ function handle(p, m) {
         for (const id of ids) { const o = room.players.get(id); if (o && o !== p) adminKill(room, p, o); }
       } else if (m.act === 'ban') {
         const o = room.players.get(m.id);
-        if (o && o !== p && !o.admin) {
+        if (o && o !== p && !o.admin && !o.bot) {
           bans.set(nextBan++, { name: o.name, token: o.token.startsWith('anon') ? '' : o.token, ip: o.ip || '', at: now() });
           broadcast(room, { t: 'event', kind: 'ban', msg: `${o.name} was banned` });
           send(o.ws, { t: 'banned' });
@@ -1084,6 +1158,7 @@ function handle(p, m) {
 
 function leave(p) {
   const room = p.room;
+  rehomeBots(room, p.id);
   dropHeld(p, false);
   release(room, p.id);
   const vid = holdingWho(room, p.id);
@@ -1092,7 +1167,8 @@ function leave(p) {
   room.players.delete(p.id);
   room.votes.delete(p.id);
   broadcast(room, itemsMsg(room));
-  if (room.players.size === 0) {
+  if (![...room.players.values()].some((o) => !o.bot)) { // only NPC monkeys left: close the room
+    room.players.clear();
     rooms.delete(room.name);
     return;
   }

@@ -171,8 +171,16 @@ export class LobbyMenu {
           ctx.fillText(mine ? 'YOU ARE THIS' : role === 'hider' ? 'run, hide, survive' : 'hunt the monkeys', x + w / 2, y + 145);
         });
       });
-      ctx.fillStyle = '#aab'; ctx.font = '28px system-ui, sans-serif'; ctx.textAlign = 'center';
-      ctx.fillText(`Back to the lobby in ${Math.max(0, Math.ceil(st.left / 60000))} min`, W / 2, top + 420);
+      const bx = W / 2 - 260, by = top + 385;
+      button(bx, by, 520, 80, { addbot: true }, (hv) => {
+        ctx.fillStyle = hv ? '#ffd34d' : 'rgba(255, 211, 77, 0.22)';
+        ctx.beginPath(); ctx.roundRect(bx, by, 520, 80, 22); ctx.fill();
+        ctx.fillStyle = hv ? '#14181a' : '#fff'; ctx.font = 'bold 38px system-ui, sans-serif'; ctx.textAlign = 'center';
+        ctx.fillText('+ NPC MONKEY', W / 2, by + 53);
+      });
+      ctx.fillStyle = '#aab'; ctx.font = '26px system-ui, sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('NPC monkeys run from monsters. Or use the button stand in the middle.', W / 2, top + 505);
+      ctx.fillText(`Back to the lobby in ${Math.max(0, Math.ceil(st.left / 60000))} min`, W / 2, top + 550);
       return;
     }
     if (!st.inHub) {
