@@ -199,7 +199,7 @@ to the lobby.
 ## School mode
 A classroom: rows of desks and chairs, a chalkboard, windows onto a snowy night, a bulletin
 board, bookshelves and Christmas lights. Needs 2 players. Whoever's turn it is to be the
-monster is the **teacher**; everyone else is a student. Nobody can be hurt. Class lasts 8 minutes.
+monster is the **teacher**; everyone else is a student. Class lasts 8 minutes.
 
 - **Teacher:** your panel opens by itself (close / open it with **X** in VR, **Tab** on desktop, **MENU** on phones).
   Give a pop quiz: **MATH + -**, **MATH x ÷**, **TRUE / FALSE** or **SPELLING**. The question goes up on the
@@ -207,6 +207,9 @@ monster is the **teacher**; everyone else is a student. Nobody can be hurt. Clas
   **GOLD STAR** gives a student +25 points and 10 coins; **DETENTION** freezes them for 6 seconds.
 - **Students:** answer within 15 seconds (point + trigger, click, tap, or keys 1-4). Right: +100 points and
   10 coins; the fastest right answer gets +150. The top student when class ends gets 50 coins.
+- **Wrong answer (or no answer):** for 20 seconds the teacher can kill you. They can grab you, hit you
+  with a weapon, or press **KILL** next to your name on their panel. Your screen says **WRONG! RUN!** Nobody
+  who got it right can be hurt. If no students are left, the teacher wins.
 
 ## Simon Says mode
 The same classroom with the desks cleared away and a stage for Simon. Needs 2 players. The monster is

@@ -89,6 +89,7 @@ const isLeaderMode = (room) => isSchool(room) || isSimon(room); // one leader (t
 const CLASS_SECS = Number(process.env.CLASS_SECS) || (FAST ? 90 : 480);
 const SIMON_SECS = Number(process.env.SIMON_SECS) || (FAST ? 90 : 420);
 const QUIZ_MS = 15000, SIMON_MS = 3500;
+const WRONG_MS = 20000; // school: a student who got the quiz wrong (or didn't answer) can be killed by the teacher this long
 // The Sandbox and the Backrooms can be played alone; the hide-and-seek maps need MIN_PLAYERS.
 const isSoloMap = (id) => !!MAPS[id] && (MAPS[id].mode === 'sandbox' || MAPS[id].mode === 'escape');
 function minNeeded(room) {
@@ -518,13 +519,16 @@ function finishQuiz(room) {
   const z = room.quiz;
   room.quiz = null;
   const right = [...z.answers].filter(([, a]) => a.c === z.answer).sort((a, b) => a[1].t - b[1].t).map(([id]) => id);
-  const wrong = [...z.answers].filter(([, a]) => a.c !== z.answer).map(([id]) => id);
+  // wrong answer or no answer: the teacher can get them for a while
+  const wrong = [...room.players.values()].filter((p) => p.role === 'hider' && !right.includes(p.id)).map((p) => p.id);
+  for (const id of wrong) room.players.get(id).wrongUntil = now() + WRONG_MS;
   right.forEach((id, i) => { const p = room.players.get(id); if (p) { award(p, i === 0 ? 150 : 100); coin(p, 10, 'right answer'); } });
   const teacher = [...room.players.values()].find((p) => p.role === 'monster');
   if (teacher) coin(teacher, 5, 'gave a quiz');
   const first = right.length ? room.players.get(right[0]) : null;
-  broadcast(room, { t: 'quizres', id: z.id, answer: z.answer, right, wrong, fastest: right[0] || 0 });
+  broadcast(room, { t: 'quizres', id: z.id, answer: z.answer, right, wrong, ms: WRONG_MS, fastest: right[0] || 0 });
   broadcast(room, { t: 'event', kind: 'quiz', msg: `Answer: ${z.choices[z.answer]} - ${right.length} got it right${first ? ` (fastest: ${first.name})` : ''}` });
+  if (wrong.length) broadcast(room, { t: 'event', kind: 'wrong', msg: `WRONG: ${wrong.map((id) => room.players.get(id).name).join(', ')} - the teacher can get you for ${WRONG_MS / 1000} s!` });
   broadcastGame(room);
 }
 function endClass(room) {
@@ -992,10 +996,11 @@ function handle(p, m) {
       break;
     }
     case 'tag': {
-      if (room.phase !== 'hunt' || p.role !== 'monster' || isLeaderMode(room)) break; // school / Simon Says: no hurting
+      if (room.phase !== 'hunt' || p.role !== 'monster' || isSimon(room)) break; // Simon Says: no hurting
       if (now() - p.lastTag < 300 || now() < p.frozenUntil) break;
       const target = room.players.get(m.id);
       if (!target || target.role !== 'hider') break;
+      if (isSchool(room) && !(now() < (target.wrongUntil || 0))) break; // school: only students who got the quiz wrong
       if (dist2D(p.pos, target.pos) > CFG.TAG_RANGE) break;
       if (Math.abs(p.pos[1] - target.pos[1]) > CFG.TAG_RANGE + 0.5) break; // they're up on something
       if (now() < target.stealthUntil || now() < target.ripSafeUntil) break; // slipping away (radar ping / just lost a limb)
@@ -1033,7 +1038,13 @@ function handle(p, m) {
       if (p.role === 'monster') {
         if (m.act === 'quiz' && !room.quiz && QUIZ_KINDS.includes(m.kind)) startQuiz(room, p, m.kind);
         else if (m.act === 'end' && room.quiz) finishQuiz(room);
-        else if (m.act === 'star' || m.act === 'detention') {
+        else if (m.act === 'kill') { // a student who got the quiz wrong: gone
+          const o = room.players.get(m.id);
+          if (!o || o.role !== 'hider' || !(now() < (o.wrongUntil || 0))) break;
+          o.wrongUntil = 0;
+          broadcast(room, { t: 'fx', kind: 'rip', id: o.id, part: 'head', from: p.id, limbs: o.limbs });
+          catchHider(room, p, o, `The teacher got ${o.name} for a wrong answer! +${CFG.CATCH_PTS}`);
+        } else if (m.act === 'star' || m.act === 'detention') {
           const o = room.players.get(m.id);
           if (!o || o.role !== 'hider' || now() < (o.teacherAt || 0)) break;
           o.teacherAt = now() + 8000; // one per student every 8 s

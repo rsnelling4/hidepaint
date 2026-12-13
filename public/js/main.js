@@ -576,7 +576,7 @@ net.on('game', (m) => {
   game.mode = m.mode || '';
   // school / Simon Says: the leader's panel opens by itself when class starts
   if (game.mode && m.phase === 'hunt' && (prevPhase !== 'hunt' || prevMode !== game.mode)) setTimeout(() => { if (isLeader() && !leaderPanel.open) toggleLeaderPanel(); }, 600);
-  if (!game.mode || m.phase !== 'hunt') { leaderPanel.hide(); quizPanel.hide(); quiz = null; simonCmd = null; simonActive = null; }
+  if (!game.mode || m.phase !== 'hunt') { leaderPanel.hide(); quizPanel.hide(); quiz = null; simonCmd = null; simonActive = null; wrongUntil.clear(); }
   escape.sync(m.esc);
   const seen = new Set();
   for (const [id, name, role, score, ready, voted, limbs = 15, eq = 0, , owner = 0] of m.players) {
@@ -1800,6 +1800,7 @@ function updateWeapon(dt, presenting) {
 // ------------------------------------------------------------ school + Simon Says
 let quiz = null;        // { id, q, choices, until, my, result }
 let quizProg = { n: 0, of: 0 };
+const wrongUntil = new Map(); // school: students who got the quiz wrong -> until when the teacher can get them
 let simonCmd = null;    // a command I'm playing: { id, cmd, says, until, did, sent, start, spun, lastYaw }
 let simonActive = null; // Simon's view of the live command: { cmd, says, until }
 const isLeader = () => !!game.mode && me.role === 'monster' && game.phase === 'hunt';
@@ -1831,9 +1832,12 @@ net.on('quiz', (m) => {
 });
 net.on('quizprog', (m) => { if (quiz && m.id === quiz.id) quizProg = { n: m.n, of: m.of }; });
 net.on('quizres', (m) => {
+  if (!quiz || quiz.id !== m.id) for (const id of m.wrong || []) wrongUntil.set(id, performance.now() + (m.ms || 20000));
   if (world.setBoard) world.setBoard(['Answer:', quiz ? quiz.choices[m.answer] : '', m.right.length ? `${m.right.length} got it right!` : 'Nobody got it right...']);
   if (!quiz || quiz.id !== m.id) return;
   const right = m.right.includes(me.id);
+  for (const id of m.wrong || []) wrongUntil.set(id, performance.now() + (m.ms || 20000));
+  if (!right && me.role === 'hider') flashMsg('WRONG! RUN - the teacher can get you!', 4000);
   quiz.result = { answer: m.answer, right };
   if (me.role === 'hider') { right ? sfx.bonus() : sfx.deny(); haptic(right ? 0.4 : 0.8, 120); }
   const id = m.id;
@@ -1902,7 +1906,7 @@ function updateModePanels(now) {
   if (quizPanel.open && quiz) quizPanel.draw(studentSpec({ q: quiz.q, choices: quiz.choices, my: quiz.my, result: quiz.result, left: Math.max(0, quiz.until - now) }));
   else if (quizPanel.open) quizPanel.hide();
   if (leaderPanel.open) {
-    const students = [...remotes.values()].filter((r) => r.role === 'hider').map((r) => [r.id, r.name, r.score || 0]);
+    const students = [...remotes.values()].filter((r) => r.role === 'hider').map((r) => [r.id, r.name, r.score || 0, Math.max(0, (wrongUntil.get(r.id) || 0) - now)]);
     if (game.mode === 'school') leaderPanel.draw(teacherSpec({ quiz: quiz && !quiz.result ? { q: quiz.q, n: quizProg.n, of: quizProg.of || students.length, left: Math.max(0, quiz.until - now) } : null, students, vr: presenting }));
     else leaderPanel.draw(simonSpec({ active: simonActive && now < simonActive.until + 700 ? { cmd: simonActive.cmd, says: simonActive.says, left: Math.max(0, simonActive.until - now) } : null, left: game.hiders }));
   }
@@ -2092,6 +2096,7 @@ function updateInteraction(now) {
   const targets = [];
   for (const r of remotes.values()) {
     if (r.role !== 'hider' || !r.has || isStealthed(r) || r.heldBy) continue;
+    if (game.mode === 'simon' || (game.mode === 'school' && !(now < (wrongUntil.get(r.id) || 0)))) continue; // school: only the ones who got it wrong
     const worn = items.heldBy(r.id);
     targets.push({ key: 'p' + r.id, x: r.head.x, z: r.head.z, y: r.head.y, bottom: r.g, top: Math.max(r.head.y, worn && worn.info.wear ? r.g + 1.8 : 0),
       reach: worn && worn.info.wear ? worn.info.radius + 0.3 : 0.5, msg: { t: 'tag', id: r.id }, r });
@@ -2229,7 +2234,10 @@ function updateHud(now) {
           title = me.role === 'monster' ? 'SCHOOL - YOU ARE THE TEACHER' : 'SCHOOL - STUDENT';
           color = '#ff9f40';
           lines.push(`Class ends in ${fmt(left)}   ·   your score ${game.myScore}`);
-          lines.push(me.role === 'monster' ? `Your teacher panel: ${vr ? 'X' : touch.enabled ? 'MENU' : 'Tab'} - give pop quizzes!` : quiz ? 'POP QUIZ! Answer fast' : 'Wait for the teacher\'s pop quiz...');
+          const myWrong = (wrongUntil.get(me.id) || 0) - now;
+          const wrongKids = [...wrongUntil].filter(([id, t]) => t > now && remotes.get(id) && remotes.get(id).role === 'hider').length;
+          lines.push(me.role === 'monster' ? (wrongKids ? `${wrongKids} got it WRONG - grab them or hit KILL!` : `Your teacher panel: ${vr ? 'X' : touch.enabled ? 'MENU' : 'Tab'} - give pop quizzes!`) : quiz ? 'POP QUIZ! Answer fast' : myWrong > 0 ? 'You got it wrong - RUN from the teacher!' : 'Wait for the teacher\'s pop quiz...');
+          if (me.role === 'hider' && myWrong > 0) { title = `WRONG! RUN! ${Math.ceil(myWrong / 1000)}s`; color = '#ff5050'; }
           if (now < myFrozenUntil) { title = `DETENTION ${((myFrozenUntil - now) / 1000).toFixed(1)}s`; color = '#9fe6ff'; }
           break;
         }
@@ -2451,7 +2459,7 @@ const preview = {
   cam: qs.has('cam') ? qs.get('cam').split(',').map(Number) : null,
 };
 
-if (qs.has('debug')) window.__hp = { leaderPanel, quizPanel, get quiz() { return quiz; }, get simonCmd() { return simonCmd; }, setPitch: (v) => { pitch = v; camera.rotation.x = v; }, net, stand, myBots, vrCal, arms, updateArms, handPush, hands, myAvatar, vrBody, touch, paint, gore, adminAct, get adminData() { return adminData; }, toggleAdmin, get adminSpeed() { return adminSpeed; }, get carry() { return carry; }, get holding() { return holding; }, get flight() { return flight; }, escape, partAt, tag: (id, part) => net.send({ t: 'tag', id, part }), fxCount: () => fx.live.length, get limbs() { return me.limbs; }, menu, menuClick, toggleMenu, vote, loadMap, get world() { return world; }, get look() { return look; }, get myVote() { return myVote; }, voice, roleItems, radar, st: () => ({ myFrozenUntil, myBlindUntil, myCloakUntil, flashOn, now: performance.now() }), shop, wallet, useItem, shopClick, fx, items, grabOrDrop, grabTarget, teleport, me, rig, camera, head, renderer, game, useRadar, scoreboard, body, keys, remotes, toggleFlash: (on) => { flashOn = on; } };
+if (qs.has('debug')) window.__hp = { leaderPanel, quizPanel, leaderAct, toggleLeaderPanel, wrongUntil, get quiz() { return quiz; }, get simonCmd() { return simonCmd; }, setPitch: (v) => { pitch = v; camera.rotation.x = v; }, net, stand, myBots, vrCal, arms, updateArms, handPush, hands, myAvatar, vrBody, touch, paint, gore, adminAct, get adminData() { return adminData; }, toggleAdmin, get adminSpeed() { return adminSpeed; }, get carry() { return carry; }, get holding() { return holding; }, get flight() { return flight; }, escape, partAt, tag: (id, part) => net.send({ t: 'tag', id, part }), fxCount: () => fx.live.length, get limbs() { return me.limbs; }, menu, menuClick, toggleMenu, vote, loadMap, get world() { return world; }, get look() { return look; }, get myVote() { return myVote; }, voice, roleItems, radar, st: () => ({ myFrozenUntil, myBlindUntil, myCloakUntil, flashOn, now: performance.now() }), shop, wallet, useItem, shopClick, fx, items, grabOrDrop, grabTarget, teleport, me, rig, camera, head, renderer, game, useRadar, scoreboard, body, keys, remotes, toggleFlash: (on) => { flashOn = on; } };
 
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {

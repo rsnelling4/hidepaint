@@ -83,7 +83,7 @@ export class ModePanel {
 
 // ---- what each panel shows
 
-// The teacher. st: { quiz: { q, n, of, left } | null, students: [[id, name, score]], vr }
+// The teacher. st: { quiz: { q, n, of, left } | null, students: [[id, name, score, ms left they can be killed]], vr }
 export function teacherSpec(st) {
   const buttons = [];
   const lines = [];
@@ -97,14 +97,15 @@ export function teacherSpec(st) {
   }
   let y = 410;
   const list = st.students.slice(0, 6);
-  for (const [id, name, score] of list) {
-    buttons.push({ x: 40, y, w: 470, h: 62, label: `${name}  ·  ${score}`, color: '#22303c', size: 30 });
+  for (const [id, name, score, wrong] of list) {
+    buttons.push({ x: 40, y, w: 470, h: 62, label: wrong > 0 ? `${name}  ·  WRONG ${Math.ceil(wrong / 1000)}s` : `${name}  ·  ${score}`, color: wrong > 0 ? '#5a1a1a' : '#22303c', size: 30 });
     buttons.push({ x: 524, y, w: 220, h: 62, label: 'GOLD STAR', act: { school: 'star', id }, color: '#8a6a10', size: 28 });
-    buttons.push({ x: 758, y, w: 226, h: 62, label: 'DETENTION', act: { school: 'detention', id }, color: '#5a1a3a', size: 28 });
+    if (wrong > 0) buttons.push({ x: 758, y, w: 226, h: 62, label: 'KILL', act: { school: 'kill', id }, color: '#b01818', size: 32 });
+    else buttons.push({ x: 758, y, w: 226, h: 62, label: 'DETENTION', act: { school: 'detention', id }, color: '#5a1a3a', size: 28 });
     y += 72;
   }
   if (!list.length) buttons.push({ x: 40, y, w: 944, h: 62, label: 'No students yet', color: '#22303c', size: 30 });
-  return { title: 'YOU ARE THE TEACHER', color: '#ff9f40', lines, buttons, footer: `Right answer: +100 (fastest +150)  ·  close / open: ${st.vr ? 'X' : 'Tab'}` };
+  return { title: 'YOU ARE THE TEACHER', color: '#ff9f40', lines, buttons, footer: `Wrong answer: you can KILL them for 20 s  ·  close / open: ${st.vr ? 'X' : 'Tab'}` };
 }
 
 // A student's quiz. st: { q, choices, my (index or null), result: { answer, right } | null, left }
@@ -120,7 +121,7 @@ export function studentSpec(st) {
     buttons.push({ x, y, w: 442, h: two ? 220 : 130, label: c, act: st.my == null && !st.result ? { answer: i } : null, color, size: two ? 64 : 46, off: st.my != null && st.my !== i && !st.result });
   });
   let footer;
-  if (st.result) footer = st.result.right ? 'RIGHT! +100' : st.my == null ? 'Too slow!' : 'Wrong!';
+  if (st.result) footer = st.result.right ? 'RIGHT! +100' : st.my == null ? 'Too slow! RUN - the teacher can get you!' : 'Wrong! RUN - the teacher can get you!';
   else footer = st.my != null ? 'Answer locked in - wait for the others' : `${Math.ceil(st.left / 1000)} s left  ·  point + trigger / click (or keys 1-${n})`;
   return { title: 'POP QUIZ!', color: '#40c4ff', lines, buttons, footer };
 }
