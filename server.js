@@ -59,8 +59,19 @@ const SHOP_ITEMS = [
   { id: 'cloak', name: 'Invisibility Cloak', cost: 200, roles: ['hider'], desc: 'Invisible to the monster for 10s', use: true },
 ];
 const SHOP_BY_ID = new Map(SHOP_ITEMS.map((i) => [i.id, i]));
+// The monster shop: bought once and kept (turn them on / off). Only work while you're the monster.
+const MONSTER_ITEMS = [
+  { id: 'hammer', name: 'Hammer Hand', cost: 500, bit: 1, desc: 'Your right hand is a hammer: one hit flattens a monkey' },
+  { id: 'chainsaw', name: 'Chainsaw Head', cost: 1000, bit: 2, desc: 'A chainsaw on your head: touch a monkey with it and they are cut up' },
+];
+const MONSTER_BY_ID = new Map(MONSTER_ITEMS.map((i) => [i.id, i]));
 // Coins survive a reconnect (same browser) while the server keeps running.
 const bank = new Map();
+const vault = new Map(); // token -> Set of monster-shop items owned (kept like coins)
+// Sandbox: everyone starts as a monster and can switch to a monkey; monsters can only kill monkeys.
+const SANDBOX_SECS = Number(process.env.SANDBOX_SECS) || (FAST ? 60 : 600);
+const SANDBOX_RESPAWN_MS = 3000;
+const equipMask = (p) => MONSTER_ITEMS.reduce((m, it) => m | (p.equip.has(it.id) ? it.bit : 0), 0);
 const TICK_MS = 1000 / 15;
 
 // Maps (spawns, pick-up props, size) come from the file the client also uses:
@@ -69,6 +80,7 @@ let MAPS = {}, LOBBY = 'hub', VOTABLE = [];
 const mapOf = (room) => MAPS[room.map] || MAPS[LOBBY];
 // Escape mode (The Backrooms): everyone vs server-run monsters. See escape.js.
 const isEscape = (room) => mapOf(room).mode === 'escape';
+const isSandbox = (room) => mapOf(room).mode === 'sandbox';
 const ESC = Escape.ESC;
 if (FAST) ESC.HEADSTART = 3;
 ESC.TIME = Number(process.env.ESC_SECS) || (FAST ? 40 : ESC.TIME);
@@ -260,7 +272,7 @@ const canShop = (room) => room.phase === 'shop' || room.phase === 'lobby' || roo
 // Outside a round (lobby, countdown, scoreboard) the basics are free to try out.
 const hasGear = (p, id) => !inRound(p.room) || p.gear.has(id) || (id === 'flash' && isEscape(p.room)); // flashlights are free in the Backrooms
 function wallet(p, extra) {
-  send(p.ws, { t: 'wallet', coins: p.coins, gear: [...p.gear], uses: p.uses, ready: p.ready, ...extra });
+  send(p.ws, { t: 'wallet', coins: p.coins, gear: [...p.gear], uses: p.uses, ready: p.ready, owned: [...p.owned], equip: [...p.equip], ...extra });
 }
 function coin(p, n, why) {
   p.coins += n;
@@ -301,8 +313,9 @@ function broadcastGame(room) {
     map: room.map,
     votes: room.map === LOBBY ? voteCounts(room) : null,
     esc: isEscape(room) ? Escape.state(room) : undefined, // the Backrooms: maze seed, keys found, tripped wires, who got out
-    // [id, name, role, score, ready in the shop, map voted for, limbs left]
-    players: [...room.players.values()].map((p) => [p.id, p.name, p.role, p.score, p.ready ? 1 : 0, room.votes.get(p.id) || '', p.limbs]),
+    // [id, name, role, score, ready in the shop, map voted for, limbs left, monster gear on (1 hammer, 2 chainsaw)]
+    players: [...room.players.values()].map((p) => [p.id, p.name, p.role, p.score, p.ready ? 1 : 0, room.votes.get(p.id) || '', p.limbs, equipMask(p)]),
+    sandbox: isSandbox(room) || undefined,
   });
 }
 
@@ -329,7 +342,44 @@ function pickMonster(room) {
   return best;
 }
 
+// Sandbox: no shop, no hiding, no scores. Everyone is a monster to start with and can
+// switch to a monkey (and back) any time. Monsters can only kill monkeys; a killed
+// monkey gets back up a few seconds later. Ends after SANDBOX_SECS, back to the lobby.
+function startSandbox(room) {
+  room.round = (room.round || 0) + 1;
+  room.winner = null;
+  resetItems(room);
+  for (const p of room.players.values()) {
+    clearGear(p);
+    p.role = 'monster';
+    p.roundPts = 0; p.roundCoins = 0;
+    p.playedRound = room.round;
+    spawnPlayer(p, 'hider');
+  }
+  room.nextBonus = Infinity;
+  room.nextCoin = Infinity;
+  room.radarAt = Infinity;
+  setPhase(room, 'hunt', SANDBOX_SECS);
+  for (const p of room.players.values()) wallet(p);
+  broadcast(room, { t: 'event', kind: 'start', msg: 'SANDBOX! Everyone is a monster. Open the menu to become a monkey' });
+}
+// Sandbox: switch yourself between monster and monkey.
+function sandboxRole(room, p, role) {
+  if (!isSandbox(room) || room.phase !== 'hunt' || (role !== 'monster' && role !== 'hider') || p.role === role) return;
+  if (p.role === 'spectator') return; // dead: wait to get back up
+  release(room, p.id);
+  const vid = holdingWho(room, p.id);
+  if (vid) release(room, vid);
+  dropHeld(p);
+  p.role = role;
+  p.limbs = ALL_LIMBS;
+  p.ripSafeUntil = now() + CFG.RIP_SAFE_MS;
+  broadcastGame(room);
+  broadcast(room, { t: 'event', kind: 'role', id: p.id, msg: `${p.name} is now a ${role === 'monster' ? 'MONSTER' : 'monkey'}` });
+}
+
 function startRound(room) {
+  if (isSandbox(room)) { startSandbox(room); return; }
   const list = [...room.players.values()];
   room.round = (room.round || 0) + 1;
   const escape = isEscape(room);
@@ -394,7 +444,7 @@ function checkMatch(room) {
 function endRound(room, winner, msg, matchWinner = null) {
   const escape = isEscape(room);
   room.winner = winner;
-  room.matchOver = !!matchWinner || escape; // an escape attempt is one round, then back to the lobby
+  room.matchOver = !!matchWinner || escape || isSandbox(room); // an escape attempt / a sandbox is one round, then back to the lobby
   setPhase(room, 'end', CFG.END);
   for (const p of room.players.values()) if (p.playedRound === room.round) coin(p, CFG.COIN_PLAY, 'for playing');
   const rows = [...room.players.values()]
@@ -413,6 +463,7 @@ function endRound(room, winner, msg, matchWinner = null) {
 // Returns true if the round ended.
 function checkEnd(room) {
   if (isEscape(room)) return Escape.checkEnd(room, api);
+  if (isSandbox(room)) return false; // the sandbox only ends when its time is up
   let hiders = 0, monsters = 0;
   for (const p of room.players.values()) {
     if (p.role === 'hider') hiders++;
@@ -493,6 +544,7 @@ function updateRoom(room) {
         broadcastGame(room);
         if (checkMatch(room)) break;
       }
+      if (left <= 0 && isSandbox(room)) { endRound(room, null, 'Sandbox time is up!'); break; }
       if (left <= 0) {
         const survivors = [...room.players.values()].filter((p) => p.role === 'hider');
         for (const p of survivors) coin(p, CFG.COIN_SURVIVE, 'survived the round');
@@ -590,13 +642,14 @@ function join(ws, m) {
   const p = {
     id: nextId++, ws, room,
     name, admin, ip: ws.ip,
-    role: inRound(room) ? 'spectator' : 'lobby',
+    role: isSandbox(room) && room.phase === 'hunt' ? 'monster' : inRound(room) ? 'spectator' : 'lobby', // sandbox: join in as a monster
     look: cleanLook(m.look),
     pos: [0, 1.6, 0], yaw: 0, l: [0, 1, 0], r: [0, 1, 0],
     paint: validPaint(m.paint),
     lastTag: 0, score: 0, roundPts: 0, roundCoins: 0, playedRound: -1,
     token: token || 'anon' + nextId,
     limbs: ALL_LIMBS, ripSafeUntil: 0,
+    owned: new Set(vault.get(token) || []), equip: new Set(), // monster shop: owned for good, turned on / off
     coins: CFG.START_COINS, gear: new Set(), uses: {}, ready: false, cloakUntil: 0, frozenUntil: 0, blindUntil: 0,
     flash: false, fd: [0, 0, -1], // flashlight on + pointing direction
     g: 0, // feet height (standing on crates, up a tree, ...)
@@ -604,8 +657,9 @@ function join(ws, m) {
     monsterRound: -1, // last round this player was the monster (-1 = never)
   };
   if (bank.has(p.token)) p.coins = bank.get(p.token);
+  p.equip = new Set(p.owned); // what you own is on to start with
   room.players.set(p.id, p);
-  send(ws, { t: 'welcome', id: p.id, room: room.name, cfg: CFG, shop: SHOP_ITEMS, map: room.map, seed: room.esc ? room.esc.seed : undefined, admin, name });
+  send(ws, { t: 'welcome', id: p.id, room: room.name, cfg: CFG, shop: SHOP_ITEMS, monsterShop: MONSTER_ITEMS, map: room.map, seed: room.esc ? room.esc.seed : undefined, admin, name });
   if (admin) adminInfo(p);
   if (!admin && cleanName(m.name).toLowerCase() === ADMIN_NAME) {
     const msg = !ADMIN_KEY ? 'Admin is off: ADMIN_KEY is not set on the server'
@@ -637,12 +691,15 @@ function adminInfo(p) {
 // monster ends the round; outside a round they get back up a moment later.
 function adminKill(room, admin, o) {
   if (o.role === 'spectator') return;
+  const sandbox = isSandbox(room) && room.phase === 'hunt';
   release(room, o.id);
   const vid = holdingWho(room, o.id);
   if (vid) release(room, vid);
   broadcast(room, { t: 'fx', kind: 'rip', id: o.id, part: 'head', from: admin.id, limbs: o.limbs });
   broadcast(room, { t: 'event', kind: 'killed', id: o.id, msg: `${o.name} was killed by the admin` });
-  if (inRound(room) && o.role === 'hider') {
+  if (sandbox) {
+    sandboxDeath(room, o);
+  } else if (inRound(room) && o.role === 'hider') {
     o.role = 'spectator';
     dropHeld(o);
     broadcastGame(room);
@@ -655,7 +712,32 @@ function adminKill(room, admin, o) {
 }
 
 // A hider is out: ghost until the next round, points + coins to the monster.
+// Sandbox: dead for a few seconds, then back up as a monkey at the start.
+function sandboxDeath(room, o) {
+  const was = o.role;
+  o.role = 'spectator';
+  release(room, o.id);
+  const vid = holdingWho(room, o.id);
+  if (vid) release(room, vid);
+  o.thrownUntil = 0;
+  dropHeld(o);
+  broadcastGame(room);
+  setTimeout(() => {
+    if (room.players.get(o.id) !== o || !isSandbox(room) || room.phase !== 'hunt' || o.role !== 'spectator') return;
+    o.role = was === 'monster' ? 'monster' : 'hider';
+    o.limbs = ALL_LIMBS;
+    o.ripSafeUntil = now() + CFG.FREE_SAFE_MS;
+    spawnPlayer(o, 'hider');
+    broadcastGame(room);
+  }, SANDBOX_RESPAWN_MS);
+}
+
 function catchHider(room, p, target, msg) {
+  if (isSandbox(room)) { // no points or coins in the sandbox: they just get back up
+    sandboxDeath(room, target);
+    broadcast(room, { t: 'event', kind: 'caught', id: target.id, msg: msg.replace(/ \+\d+$/, '') });
+    return;
+  }
   target.role = 'spectator'; // caught: watch the rest of the round as a ghost (only ever 1 monster)
   release(room, target.id);
   target.thrownUntil = 0;
@@ -696,6 +778,16 @@ function handle(p, m) {
       if (dist2D(p.pos, target.pos) > CFG.TAG_RANGE) break;
       if (Math.abs(p.pos[1] - target.pos[1]) > CFG.TAG_RANGE + 0.5) break; // they're up on something
       if (now() < target.stealthUntil || now() < target.ripSafeUntil) break; // slipping away (radar ping / just lost a limb)
+      // Monster-shop weapons: the hammer hand flattens, the chainsaw head cuts them up. Either one kills.
+      if (m.part === 'smash' || m.part === 'saw') {
+        if (!p.equip.has(m.part === 'smash' ? 'hammer' : 'chainsaw')) break;
+        if (m.part === 'saw' && dist2D(p.pos, target.pos) > 1.6) break;
+        p.lastTag = now();
+        broadcast(room, { t: 'fx', kind: m.part, id: target.id, from: p.id, limbs: target.limbs, yaw: r2(target.yaw) });
+        catchHider(room, p, target, m.part === 'smash' ? `${p.name} flattened ${target.name} with the HAMMER! +${CFG.CATCH_PTS}`
+          : `${p.name} cut ${target.name} up with the CHAINSAW! +${CFG.CATCH_PTS}`);
+        break;
+      }
       p.lastTag = now();
       // Grabbed an arm or a leg: it comes off (if they have any left). The head: caught.
       let part = m.part in LIMBS ? m.part : m.part === 'head' ? 'head' : null;
@@ -712,6 +804,34 @@ function handle(p, m) {
       }
       broadcast(room, { t: 'fx', kind: 'rip', id: target.id, part: 'head', from: p.id, limbs: target.limbs });
       catchHider(room, p, target, `${p.name} ripped off ${target.name}'s head! +${CFG.CATCH_PTS}`);
+      break;
+    }
+    // ---- sandbox: become a monkey / a monster
+    case 'sbrole':
+      sandboxRole(room, p, m.role);
+      break;
+    // ---- the monster shop: buy once, keep for good; turn each one on / off
+    case 'mbuy': {
+      const it = MONSTER_BY_ID.get(m.item);
+      if (!it) break;
+      if (p.owned.has(it.id)) { wallet(p, { deny: 'You already own that' }); break; }
+      if (p.coins < it.cost) { wallet(p, { deny: `Not enough coins (need ${it.cost - p.coins} more)` }); break; }
+      p.coins -= it.cost;
+      bank.set(p.token, p.coins);
+      p.owned.add(it.id);
+      p.equip.add(it.id);
+      vault.set(p.token, [...p.owned]);
+      if (vault.size > 5000) vault.delete(vault.keys().next().value);
+      wallet(p, { bought: it.id });
+      broadcastGame(room);
+      break;
+    }
+    case 'mequip': {
+      const it = MONSTER_BY_ID.get(m.item);
+      if (!it || !p.owned.has(it.id)) break;
+      if (m.on) p.equip.add(it.id); else p.equip.delete(it.id);
+      wallet(p);
+      broadcastGame(room);
       break;
     }
     // ---- admin panel (only for the admin)
@@ -768,7 +888,7 @@ function handle(p, m) {
       if (sp > CFG.THROW_MAX) v = v.map((c) => c * CFG.THROW_MAX / sp);
       room.holds.delete(vid);
       const target = room.players.get(vid);
-      if (target) target.thrownUntil = now() + CFG.THROW_WINDOW_MS;
+      if (target) { target.thrownUntil = now() + CFG.THROW_WINDOW_MS; target.thrownBy = p.id; }
       broadcast(room, { t: 'fx', kind: 'thrown', id: vid, by: p.id, v: v.map(r2) });
       break;
     }
@@ -776,7 +896,8 @@ function handle(p, m) {
     case 'splat': {
       if (room.phase !== 'hunt' || p.role !== 'hider' || !(now() < p.thrownUntil)) break;
       p.thrownUntil = 0;
-      const mon = [...room.players.values()].find((o) => o.role === 'monster');
+      const by = room.players.get(p.thrownBy); // whoever threw them (the sandbox has lots of monsters)
+      const mon = by && by.role === 'monster' ? by : [...room.players.values()].find((o) => o.role === 'monster');
       const n = Array.isArray(m.n) && m.n.length === 2 && m.n.every(isNum) ? m.n.map(r2) : null; // the wall's normal (for the blood)
       broadcast(room, { t: 'fx', kind: 'splat', id: p.id, at: isVec(m.at) ? m.at.map(r2) : p.pos, n, limbs: p.limbs, yaw: r2(p.yaw) });
       if (mon) catchHider(room, mon, p, `${mon.name} threw ${p.name} into a wall! +${CFG.CATCH_PTS}`);

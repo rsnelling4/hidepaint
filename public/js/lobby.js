@@ -10,7 +10,37 @@ import { makeFigure, SKINS, HATS, EXTRAS } from './avatar.js';
 
 export const FURS = ['#7a5230', '#4a3020', '#c08a40', '#8a8a8a', '#2a2a2a', '#e8e8e0', '#c0602a', '#5a7a3a'];
 const W = 1024, H = 900;
-const TABS = [['map', 'MAP VOTE'], ['shop', 'SHOP'], ['look', 'LOOK']];
+const TABS = [['map', 'MAP VOTE'], ['shop', 'SHOP'], ['monster', 'MONSTER'], ['look', 'LOOK']];
+
+// Word-wrapped text (left aligned) for the shop cards.
+function wrapText(ctx, text, x, y, maxW, lineH) {
+  let line = '';
+  for (const word of text.split(' ')) {
+    const t = line ? line + ' ' + word : word;
+    if (ctx.measureText(t).width > maxW && line) { ctx.fillText(line, x, y); y += lineH; line = word; } else line = t;
+  }
+  if (line) ctx.fillText(line, x, y);
+}
+// Pictures for the monster shop (drawn around 0, 0, about 180 px across).
+function drawWeapon(ctx, id) {
+  ctx.lineJoin = 'round';
+  if (id === 'hammer') {
+    ctx.rotate(-0.5);
+    ctx.fillStyle = '#7a5230'; ctx.fillRect(-10, -20, 20, 105);                      // handle
+    ctx.fillStyle = '#4a3020'; ctx.fillRect(-12, 55, 24, 30);                       // grip
+    ctx.fillStyle = '#9aa3ad'; ctx.beginPath(); ctx.roundRect(-62, -70, 124, 56, 10); ctx.fill(); // head
+    ctx.fillStyle = '#c8d0d8'; ctx.fillRect(-62, -70, 124, 12);
+    ctx.fillStyle = '#7a1010'; ctx.beginPath(); ctx.arc(40, -30, 9, 0, 7); ctx.arc(52, -48, 6, 0, 7); ctx.fill(); // blood
+  } else {
+    ctx.rotate(-0.35);
+    ctx.fillStyle = '#e07b1a'; ctx.beginPath(); ctx.roundRect(-80, -30, 70, 60, 12); ctx.fill(); // engine
+    ctx.fillStyle = '#2a2a2a'; ctx.fillRect(-72, -38, 40, 10);                        // handle
+    ctx.fillStyle = '#b8c0c8'; ctx.beginPath(); ctx.roundRect(-14, -16, 104, 32, 16); ctx.fill(); // bar
+    ctx.fillStyle = '#3a3a3a';
+    for (let i = 0; i < 9; i++) { const x = -8 + i * 11; ctx.beginPath(); ctx.moveTo(x, -16); ctx.lineTo(x + 6, -24); ctx.lineTo(x + 10, -16); ctx.fill(); ctx.beginPath(); ctx.moveTo(x, 16); ctx.lineTo(x + 6, 24); ctx.lineTo(x + 10, 16); ctx.fill(); }
+    ctx.fillStyle = '#7a1010'; ctx.beginPath(); ctx.arc(60, 4, 8, 0, 7); ctx.arc(30, -6, 5, 0, 7); ctx.fill();
+  }
+}
 
 export class LobbyMenu {
   constructor(scene, avatarMaterial) {
@@ -71,7 +101,7 @@ export class LobbyMenu {
   */
   draw(st) {
     const hov = this.hover ? JSON.stringify(this.hover) : '';
-    const key = JSON.stringify([this.tab, st.votes, st.myVote, st.inHub, st.currentMap, Math.ceil(st.left / 1000), st.phase, st.coins, [...st.gear], st.look, st.fur, st.vr, st.note, hov, st.players]);
+    const key = JSON.stringify([this.tab, st.owned, st.equip, st.role, st.sandbox, st.votes, st.myVote, st.inHub, st.currentMap, Math.ceil(st.left / 1000), st.phase, st.coins, [...st.gear], st.look, st.fur, st.vr, st.note, hov, st.players]);
     if (key === this.key) return;
     this.key = key;
     const { ctx } = this;
@@ -85,13 +115,13 @@ export class LobbyMenu {
 
     // tabs
     TABS.forEach(([id, label], i) => {
-      const x = 30 + i * 250;
-      button(x, 24, 236, 74, { tab: id }, (hv) => {
+      const x = 24 + i * 196, tw = 186;
+      button(x, 24, tw, 74, { tab: id }, (hv) => {
         ctx.fillStyle = this.tab === id ? '#ffe14d' : hv ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.08)';
-        ctx.beginPath(); ctx.roundRect(x, 24, 236, 74, 20); ctx.fill();
+        ctx.beginPath(); ctx.roundRect(x, 24, tw, 74, 20); ctx.fill();
         ctx.fillStyle = this.tab === id ? '#14181a' : '#fff';
-        ctx.font = 'bold 34px system-ui, sans-serif'; ctx.textAlign = 'center';
-        ctx.fillText(label, x + 118, 73);
+        ctx.font = 'bold 28px system-ui, sans-serif'; ctx.textAlign = 'center';
+        ctx.fillText(id === 'map' && st.sandbox ? 'SANDBOX' : label, x + tw / 2, 71);
       });
     });
     drawCoin(ctx, W - 60, 60, 24);
@@ -109,6 +139,7 @@ export class LobbyMenu {
     const top = 170;
     if (this.tab === 'map') this.drawMaps(ctx, st, top, button);
     else if (this.tab === 'shop') this.drawShop(ctx, st, top, button);
+    else if (this.tab === 'monster') this.drawMonster(ctx, st, top, button);
     else this.drawLook(ctx, st, top, button);
 
     // close
@@ -122,6 +153,28 @@ export class LobbyMenu {
   }
 
   drawMaps(ctx, st, top, button) {
+    if (st.sandbox) { // pick your side
+      ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = 'bold 44px system-ui, sans-serif';
+      ctx.fillText('SANDBOX', W / 2, top + 60);
+      ctx.fillStyle = '#aab'; ctx.font = '28px system-ui, sans-serif';
+      ctx.fillText('Monsters can only kill monkeys. Dead monkeys get back up.', W / 2, top + 105);
+      const sides = [['hider', 'BE A MONKEY', '#7dff8a'], ['monster', 'BE A MONSTER', '#ff6a5a']];
+      sides.forEach(([role, label, col], i) => {
+        const x = 60 + i * 470, y = top + 150, w = 430, h = 200, mine = st.role === role;
+        button(x, y, w, h, { side: role }, (hv) => {
+          ctx.fillStyle = mine ? col : hv ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.07)';
+          ctx.beginPath(); ctx.roundRect(x, y, w, h, 26); ctx.fill();
+          ctx.strokeStyle = col; ctx.lineWidth = 5; ctx.stroke();
+          ctx.fillStyle = mine ? '#14181a' : '#fff'; ctx.font = 'bold 46px system-ui, sans-serif'; ctx.textAlign = 'center';
+          ctx.fillText(label, x + w / 2, y + 95);
+          ctx.font = '26px system-ui, sans-serif';
+          ctx.fillText(mine ? 'YOU ARE THIS' : role === 'hider' ? 'run, hide, survive' : 'hunt the monkeys', x + w / 2, y + 145);
+        });
+      });
+      ctx.fillStyle = '#aab'; ctx.font = '28px system-ui, sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(`Back to the lobby in ${Math.max(0, Math.ceil(st.left / 60000))} min`, W / 2, top + 420);
+      return;
+    }
     if (!st.inHub) {
       const m = st.maps.find((x) => x.id === st.currentMap);
       ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = 'bold 44px system-ui, sans-serif';
@@ -131,7 +184,7 @@ export class LobbyMenu {
       ctx.fillText('back to the lobby to vote for the next map.', W / 2, top + 232);
       return;
     }
-    const rowH = st.maps.length > 3 ? 128 : 170, f = rowH / 170; // 4 maps: shorter cards
+    const rowH = st.maps.length > 4 ? 106 : st.maps.length > 3 ? 128 : 170, f = rowH / 170; // more maps: shorter cards
     const total = Object.values(st.votes || {}).reduce((a, b) => a + b, 0);
     st.maps.forEach((m, i) => {
       const y = top + 10 + i * (rowH + 12), mine = st.myVote === m.id, n = (st.votes && st.votes[m.id]) || 0;
@@ -190,6 +243,41 @@ export class LobbyMenu {
     });
     ctx.textAlign = 'center'; ctx.fillStyle = '#889'; ctx.font = '23px system-ui, sans-serif';
     ctx.fillText("Gear is for your next round. Items your role can't use get refunded.", W / 2, H - 118);
+  }
+
+  // The monster shop: bought once and kept for good; each one can be turned on / off.
+  drawMonster(ctx, st, top, button) {
+    const list = st.monsterItems || [];
+    ctx.textAlign = 'left'; ctx.fillStyle = '#ff8a7a'; ctx.font = 'bold 34px system-ui, sans-serif';
+    ctx.fillText('MONSTER SHOP', 40, top + 30);
+    ctx.fillStyle = '#aab'; ctx.font = '24px system-ui, sans-serif';
+    ctx.fillText('Yours for good. They work whenever you are the monster.', 40, top + 66);
+    list.forEach((it, i) => {
+      const y = top + 95 + i * 230, h = 210, owned = st.owned.includes(it.id), on = st.equip.includes(it.id), afford = st.coins >= it.cost;
+      button(30, y, W - 60, h, owned ? { equip: it.id, on: !on } : { mbuy: it.id }, (hv) => {
+        ctx.fillStyle = on ? 'rgba(255, 106, 90, 0.2)' : hv ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.05)';
+        ctx.beginPath(); ctx.roundRect(30, y, W - 60, h, 24); ctx.fill();
+        if (on) { ctx.strokeStyle = '#ff6a5a'; ctx.lineWidth = 4; ctx.stroke(); }
+        ctx.save(); ctx.translate(140, y + h / 2); drawWeapon(ctx, it.id); ctx.restore();
+        ctx.textAlign = 'left'; ctx.fillStyle = '#fff'; ctx.font = 'bold 44px system-ui, sans-serif';
+        ctx.fillText(it.name, 260, y + 70);
+        ctx.fillStyle = '#ccd'; ctx.font = '24px system-ui, sans-serif';
+        wrapText(ctx, it.desc, 260, y + 112, 460, 30);
+        ctx.textAlign = 'right';
+        if (owned) {
+          ctx.fillStyle = on ? '#7dff8a' : '#aab'; ctx.font = 'bold 40px system-ui, sans-serif';
+          ctx.fillText(on ? 'ON' : 'OFF', W - 60, y + 80);
+          ctx.font = '22px system-ui, sans-serif'; ctx.fillStyle = '#aab';
+          ctx.fillText(hv ? (on ? 'turn off' : 'turn on') : 'owned', W - 60, y + 118);
+        } else {
+          ctx.fillStyle = afford ? '#ffd860' : '#a05040'; ctx.font = 'bold 52px system-ui, sans-serif';
+          ctx.fillText(String(it.cost), W - 100, y + 92);
+          drawCoin(ctx, W - 72, y + 74, 20);
+          ctx.font = 'bold 26px system-ui, sans-serif'; ctx.fillStyle = afford ? '#fff' : '#a05040';
+          ctx.fillText(afford ? (hv ? 'BUY IT' : 'buy') : `need ${it.cost - st.coins} more`, W - 60, y + 140);
+        }
+      });
+    });
   }
 
   drawLook(ctx, st, top, button) {

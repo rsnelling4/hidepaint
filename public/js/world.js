@@ -26,11 +26,11 @@ const SPAWNS = MAPS.farm.spawns;
 const BUILDERS = { hub: buildHub, farm: buildFarm, jungle: buildJungle, snow: buildSnow, backrooms: buildBackrooms };
 // opts.seed: the Backrooms maze is generated from a seed the server picks each round
 export function buildWorld(scene, id = 'hub', opts = {}) {
-  if (!BUILDERS[id]) id = 'hub';
+  if (!BUILDERS[id] && !(MAPS[id] && BUILDERS[MAPS[id].world])) id = 'hub';
   const holder = new THREE.Group();
   holder.name = 'map:' + id;
   scene.add(holder);
-  const w = BUILDERS[id](scene, holder, opts);
+  const w = (BUILDERS[id] || BUILDERS[MAPS[id].world])(scene, holder, opts); // world: reuse another map's buildings (the sandbox)
   w.id = id;
   w.half = w.half || FARM_HALF;
   MAP_HALF = w.half;

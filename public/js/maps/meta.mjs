@@ -7,9 +7,11 @@
 // items: pick-up props [type, x, z, yaw]
 
 export const LOBBY = 'hub';
-export const VOTABLE = ['farm', 'jungle', 'snow', 'backrooms'];
+export const VOTABLE = ['farm', 'jungle', 'snow', 'backrooms', 'sandbox'];
 // mode 'escape': everyone works together against server-run monsters (see escape.js);
 // the maze itself is generated from a seed by maps/backrooms-gen.mjs.
+// mode 'sandbox': everyone starts as a monster and can switch to a monkey; no scores, 10 minutes.
+// world: which map's buildings to use (the sandbox is played in the Jungle Ruins).
 
 export const MAPS = {
   hub: {
@@ -81,4 +83,16 @@ export const MAPS = {
     spawns: { monster: { x: 0, z: 0, yaw: 0 }, hider: { x: 0, z: 0, r0: 1, r1: 2 } }, // (the maze picks the start room)
     items: [],
   },
+  sandbox: {
+    name: 'Sandbox',
+    desc: 'SANDBOX: everyone is a monster. Be a monkey if you dare',
+    size: 'Medium',
+    color: '#c45cff',
+    mode: 'sandbox',
+    world: 'jungle',
+    half: 32,
+    spawns: { monster: { x: 0, z: -26, yaw: Math.PI }, hider: { x: 0, z: 0, r0: 1.5, r1: 6 } },
+    items: [],
+  },
 };
+MAPS.sandbox.items = MAPS.jungle.items;

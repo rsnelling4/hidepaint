@@ -80,7 +80,16 @@ export class Gore {
     this.anims = []; // { t0, dur, fn(k) }
   }
 
-  _keep(obj) { this.scene.add(obj); this.items.push(obj); }
+  _keep(obj) {
+    this.scene.add(obj);
+    this.items.push(obj);
+    // the sandbox goes on for 10 minutes: keep the oldest bits from piling up forever
+    while (this.items.length > 160) {
+      const o = this.items.shift();
+      this.scene.remove(o);
+      if (o.userData.avatar) o.userData.avatar.dispose();
+    }
+  }
 
   // A body lying on its back at (x, feet y, z), head pointing along yaw.
   // opts: { headless, broken (thrown into a wall), limbs (bits still on) }

@@ -150,12 +150,12 @@ function setLook(part) {
   sfx.pick();
 }
 let autoMenu = true; // open the menu by itself when you arrive in the lobby
-const menuAllowed = () => joined && me.id && (game.phase === 'lobby' || game.phase === 'countdown') && !paint.active && !shop.open;
+const menuAllowed = () => joined && me.id && (game.phase === 'lobby' || game.phase === 'countdown' || (game.sandbox && game.phase === 'hunt')) && !paint.active && !shop.open; // sandbox: pick your side any time
 function toggleMenu(tab) {
   if (menu.open) { menu.hide(); sfx.click(); return; }
   if (!menuAllowed()) { flashMsg('The menu opens in the lobby and between rounds'); return; }
   updateHead();
-  menu.show(head, fwd, tab || (world.id === LOBBY ? 'map' : 'shop'), rig.position.y);
+  menu.show(head, fwd, tab || (world.id === LOBBY || game.sandbox ? 'map' : 'shop'), rig.position.y); // sandbox: opens on pick-your-side
   sfx.pick();
 }
 function menuClick(a) {
@@ -176,6 +176,9 @@ function menuClick(a) {
     return;
   }
   if ('skin' in a || 'hat' in a || 'extra' in a) setLook(a);
+  if (a.side) { net.send({ t: 'sbrole', role: a.side }); sfx.pick(); }                       // sandbox: monkey / monster
+  if (a.mbuy) { net.send({ t: 'mbuy', item: a.mbuy }); sfx.click(); }                        // monster shop
+  if (a.equip) { net.send({ t: 'mequip', item: a.equip, on: a.on }); sfx.click(); }
   if (a.resetSize) {
     vrCal.eye = camera.position.y > 0.5 ? camera.position.y : 0; // your height right now
     flashMsg('Size reset - let your arms hang to touch the ground', 3500);
@@ -216,11 +219,12 @@ const hiddenFromMe = (r) => me.role === 'monster' && (isStealthed(r) || isCloake
 // kept between rounds; gear bought in the pre-round shop lasts one round.
 const wallet = { coins: 0, gear: new Set(), uses: {}, ready: false };
 let shopItems = [];
+let monsterItems = []; // the monster shop (hammer hand, chainsaw head): bought once, kept
 const SHORT = { flash: 'Flashlight', jump: 'Jump Boots', speed: 'Speed Boots', radar: 'Radar', grenade: 'Grenade', freeze: 'Freeze Gun', cloak: 'Cloak' };
 const ACTIVE = ['radar', 'freeze', 'grenade', 'cloak']; // one-use items, in inventory order
 const inRound = () => game.phase === 'shop' || game.phase === 'hide' || game.phase === 'hunt';
 // Outside a round (lobby, countdown, scoreboard) the basics are free to try out.
-const hasGear = (id) => !inRound() || wallet.gear.has(id) || (id === 'flash' && isEscape()); // flashlights are free in the Backrooms
+const hasGear = (id) => !inRound() || game.sandbox || wallet.gear.has(id) || (id === 'flash' && isEscape()); // flashlights are free in the Backrooms
 let myCloakUntil = 0, myFrozenUntil = 0, myBlindUntil = 0, blindMs = 4000;
 let selected = null; // VR: which one-use item the right trigger fires
 let token = '';
@@ -477,6 +481,7 @@ net.on('welcome', (m) => {
   if (me.admin) setTimeout(() => flashMsg(`Admin: ${renderer.xr.isPresenting ? 'hold B' : touch.enabled ? 'ADMIN button' : 'press O'} for the admin panel`, 5000), 1500);
   if (m.cfg) cfg = m.cfg;
   if (m.shop) shopItems = m.shop;
+  if (m.monsterShop) monsterItems = m.monsterShop;
   if (cfg.MAX_PLAYERS) game.max = cfg.MAX_PLAYERS;
   for (const id of [...remotes.keys()]) removeRemote(id);
   if (m.map) loadMap(m.map, m.seed);
@@ -513,9 +518,10 @@ net.on('game', (m) => {
   game.total = m.players.length;
   if (m.map) { game.map = m.map; loadMap(m.map, m.esc && m.esc.seed); }
   game.votes = m.votes || {};
+  game.sandbox = !!m.sandbox;
   escape.sync(m.esc);
   const seen = new Set();
-  for (const [id, name, role, score, ready, voted, limbs = 15] of m.players) {
+  for (const [id, name, role, score, ready, voted, limbs = 15, eq = 0] of m.players) {
     if (role === 'hider') game.hiders++;
     if (ready) game.ready++;
     if (id === me.id) {
@@ -523,12 +529,15 @@ net.on('game', (m) => {
       game.myScore = score;
       myVote = voted || '';
       if (me.limbs !== limbs) { me.limbs = limbs; myAvatar.setLimbs(limbs); }
+      me.eq = eq;
+      myAvatar.setGear(eq);
       continue;
     }
     const r = getRemote(id);
     r.name = name;
     if (r.avatar.limbs !== limbs) r.avatar.setLimbs(limbs);
     if (r.role !== role) { r.role = role; r.avatar.setRole(role); }
+    r.avatar.setGear(eq); // hammer hand / chainsaw head (shown while they're the monster)
     seen.add(id);
   }
   for (const id of [...remotes.keys()]) if (!seen.has(id)) removeRemote(id);
@@ -561,6 +570,8 @@ net.on('wallet', (m) => {
   wallet.gear = new Set(m.gear || []);
   wallet.uses = m.uses || {};
   wallet.ready = !!m.ready;
+  wallet.owned = m.owned || [];
+  wallet.equip = m.equip || [];
   if (m.gain) { sfx.coin(); flashMsg(`+${m.gain} coins - ${m.why} (${m.coins})`, 2500); }
   if (m.deny) { sfx.deny(); flashMsg(m.deny, 2500); }
   if (m.bought) { sfx.buy(); haptic(0.4, 50); }
@@ -645,6 +656,32 @@ net.on('fx', (m) => {
       const x = m.at[0] + n[0] * 0.7, z = m.at[2] + n[1] * 0.7;
       const y = groundHeight(x, z, m.at[1], world.colliders);
       gore.corpse(av, x, y, z, n[0] || n[1] ? Math.atan2(-n[0], -n[1]) : m.yaw || 0, { broken: true, limbs: m.limbs == null ? 15 : m.limbs });
+    }
+  } else if (m.kind === 'smash' || m.kind === 'saw') {
+    // monster shop kills: the hammer flattens them, the chainsaw cuts them up
+    const av = m.id === me.id ? myAvatar : remotes.get(m.id) && remotes.get(m.id).avatar;
+    const r = remotes.get(m.id);
+    const at = m.id === me.id ? head : r && r.has ? r.head : null;
+    if (av && at) {
+      const x = at.x, z = at.z, feet = m.id === me.id ? rig.position.y : r.g;
+      const y = groundHeight(x, z, feet + 0.3, world.colliders);
+      const yaw = m.id === me.id ? headYaw : r.yaw;
+      if (m.kind === 'smash') {
+        const body = gore.corpse(av, x, y, z, yaw, { broken: true, limbs: m.limbs == null ? 15 : m.limbs });
+        body.scale.set(1.25, 0.22, 1.15); // flat as a pancake
+        gore.pool(x, y, z, 2.6);
+        gore.burst(_b.set(x, y + 0.3, z), null, 40);
+        sfx.bang(x, y + 0.3, z);
+      } else {
+        // the head flies off, the body is torn open
+        fx.fling(av.detach('head'), _b.set(Math.random() - 0.5, 1.2, Math.random() - 0.5));
+        gore.corpse(av, x, y, z, yaw, { broken: true, headless: true, limbs: m.limbs == null ? 15 : m.limbs });
+        gore.burst(_b.set(x, at.y - 0.3, z), null, 60);
+        gore.pool(x, y, z, 2.8);
+      }
+      sfx.rip(x, at.y - 0.5, z);
+      if (m.id === me.id) { haptic(1, 400); flashMsg(m.kind === 'smash' ? 'SMASHED!' : 'CHAINSAWED!', 2500); }
+      if (m.from === me.id) haptic(1, 200);
     }
   } else if (m.kind === 'bang') {
     fx.bang(_b.set(m.x, 1.2, m.z));
@@ -1589,6 +1626,7 @@ function updateInteraction(now) {
         maps: VOTABLE.map((id) => ({ id, ...MAPS[id] })), votes: game.votes, myVote, inHub: world.id === LOBBY, currentMap: world.id,
         left: game.endsAt - now, phase: game.phase, items: shopItems, coins: wallet.coins, gear: wallet.gear, look, fur,
         vr: presenting, note: now < flash.until ? flash.text : '', players: game.total, min: game.min,
+        sandbox: game.sandbox && game.phase === 'hunt', role: me.role, monsterItems, owned: wallet.owned || [], equip: wallet.equip || [],
       });
     }
     return;
@@ -1644,15 +1682,25 @@ function updateInteraction(now) {
       targets.push({ key: 'd' + it.id, x: it.x, z: it.z, y: 1.3, bottom: 0, top: 1.6, reach: 0.5, msg: { t: 'decoy', id: it.id } });
     }
   }
+  // monster shop gear: 1 = hammer hand (right hand: one hit flattens them), 2 = chainsaw head (touch them with your head)
+  const hammer = !!(me.eq & 1), saw = !!(me.eq & 2);
   for (const t of targets) {
     if (now - (lastTag.get(t.key) || 0) < 500) continue;
-    let hit = null;
-    if (presenting) {
+    let hit = null, how = null;
+    if (saw && t.r) {
+      const cy = THREE.MathUtils.clamp(head.y + 0.2, t.bottom + 0.1, t.top);
+      if (Math.hypot(head.x - t.x, head.y + 0.2 - cy, head.z - t.z) < t.reach + 0.4) { hit = head; how = 'saw'; }
+    }
+    if (hit) { /* sawn */ } else if (presenting) {
       for (const hp of [lPos, rPos]) {
         const cy = THREE.MathUtils.clamp(hp.y, t.bottom + 0.1, t.top);
-        if (Math.hypot(hp.x - t.x, hp.y - cy, hp.z - t.z) < t.reach) hit = hp;
+        if (Math.hypot(hp.x - t.x, hp.y - cy, hp.z - t.z) < t.reach + (hammer && hp === rPos ? 0.15 : 0)) {
+          hit = hp;
+          how = hammer && hp === rPos && t.r ? 'smash' : null;
+        }
       }
     } else if (inp.triggerEdge) {
+      if (hammer && t.r) how = 'smash'; // desktop: a click swings the hammer
       const dx = t.x - head.x, dz = t.z - head.z;
       const d = Math.hypot(dx, dz);
       const f = Math.hypot(fwd.x, fwd.z) || 1;
@@ -1661,7 +1709,7 @@ function updateInteraction(now) {
     }
     if (hit) {
       lastTag.set(t.key, now);
-      if (t.r) t.msg.part = partAt(t.r, hit.x, hit.y, hit.z);
+      if (t.r) t.msg.part = how || partAt(t.r, hit.x, hit.y, hit.z);
       net.send(t.msg);
       if (presenting) { sfx.swipe(); haptic(0.8, 120); }
     }
@@ -1714,8 +1762,8 @@ function updateHud(now) {
   else {
     switch (game.phase) {
       case 'lobby':
-        lines.push(`${game.total} player${game.total === 1 ? '' : 's'} here Â· need ${game.min} to start Â· max ${game.max}`);
-        lines.push(`Vote: stand on a map pad Â· Menu (vote, shop, look): ${renderer.xr.isPresenting ? 'X' : 'Tab'}`);
+        lines.push(`${game.total} player${game.total === 1 ? '' : 's'} here · need ${game.min} to start · max ${game.max}`);
+        lines.push(`Vote: stand on a map pad · Menu (vote, shop, look): ${renderer.xr.isPresenting ? 'X' : 'Tab'}`);
         lines.push(renderer.xr.isPresenting ? 'Paint your camo: Y / B' : 'Paint your camo: P');
         lines.push(renderer.xr.isPresenting ? 'Jump: A. Climb: grip ladders, crates, trees + pull' : 'Jump: Space. Climb: hold Space at ladders, crates, trees');
         break;
@@ -1727,13 +1775,13 @@ function updateHud(now) {
         } else {
           lines.push(`Round starts in ${secs(left)}`);
           lines.push(`Paint up! (${renderer.xr.isPresenting ? 'Y or B' : 'P'})`);
-          lines.push(`${wallet.coins} coins Â· shop now: ${renderer.xr.isPresenting ? 'X' : 'Tab'}`);
+          lines.push(`${wallet.coins} coins · shop now: ${renderer.xr.isPresenting ? 'X' : 'Tab'}`);
         }
         break;
       case 'shop':
         if (me.role === 'spectator') { lines.push('Players are shopping...'); break; }
-        lines.push(`SHOP - ${wallet.coins} coins Â· closes in ${secs(left)}`);
-        lines.push(renderer.xr.isPresenting ? 'Point + trigger to buy Â· Ready when done' : 'Click or press 1-7 to buy Â· Enter = Ready');
+        lines.push(`SHOP - ${wallet.coins} coins · closes in ${secs(left)}`);
+        lines.push(renderer.xr.isPresenting ? 'Point + trigger to buy · Ready when done' : 'Click or press 1-7 to buy · Enter = Ready');
         lines.push(`${game.ready} ready`);
         break;
       case 'hide':
@@ -1759,12 +1807,25 @@ function updateHud(now) {
           const st = escape.state || { out: [] };
           title = me.role === 'hider' ? 'ESCAPE THE BACKROOMS' : st.out.includes(me.id) ? 'YOU ESCAPED!' : 'CAUGHT';
           color = me.role === 'hider' ? '#f0d65a' : st.out.includes(me.id) ? '#7dff8a' : '#ff7a6a';
-          lines.push(`Time ${fmt(left)}   Â·   ${game.hiders} inside   Â·   ${st.out.length} escaped`);
+          lines.push(`Time ${fmt(left)}   ·   ${game.hiders} inside   ·   ${st.out.length} escaped`);
           if (me.role === 'hider') {
             lines.push(escape.objective());
             const lost = Object.keys(LIMB_BIT).filter((k) => !(me.limbs & LIMB_BIT[k]));
             lines.push(lost.length ? `Missing: ${lost.map((k) => LIMB_NAME[k]).join(', ')} - ${lost.length >= 2 ? 'one more grab and it takes your HEAD' : 'next grab takes a leg'}` : escape.keyLine());
           } else lines.push(st.out.includes(me.id) ? 'Watching the others - you can still talk to the ghosts' : 'You are a ghost - watching the others', escape.keyLine());
+          if (now < myFrozenUntil) { title = `FROZEN ${((myFrozenUntil - now) / 1000).toFixed(1)}s`; color = '#9fe6ff'; }
+          break;
+        }
+        if (game.sandbox) { // no scores: kill monkeys, or be one
+          const menuKey = vr ? 'X' : touch.enabled ? 'MENU' : 'Tab';
+          title = me.role === 'monster' ? 'SANDBOX - MONSTER' : me.role === 'hider' ? 'SANDBOX - MONKEY' : 'DEAD - back in a moment';
+          color = me.role === 'monster' ? '#ff6a5a' : me.role === 'hider' ? '#7dff8a' : '#aab';
+          lines.push(`Sandbox ${fmt(left)}   ·   ${game.hiders} monkey${game.hiders === 1 ? '' : 's'}`);
+          if (me.role === 'monster') {
+            const g = [me.eq & 1 ? 'hammer hand' : '', me.eq & 2 ? 'chainsaw head' : ''].filter(Boolean).join(' + ');
+            lines.push(g ? `Your ${g} kills monkeys in one hit` : vr ? 'Grip a monkey to pick it up - or grab its head!' : 'G = pick a monkey up - or click its head!');
+          } else if (me.role === 'hider') lines.push('Monsters can kill you - you get back up after 3s');
+          lines.push(`Be a monkey or a monster: ${menuKey}`);
           if (now < myFrozenUntil) { title = `FROZEN ${((myFrozenUntil - now) / 1000).toFixed(1)}s`; color = '#9fe6ff'; }
           break;
         }
@@ -1783,7 +1844,7 @@ function updateHud(now) {
         } else lines.push('Caught - watching until the next round');
         if (now < myFrozenUntil) { title = `FROZEN ${((myFrozenUntil - now) / 1000).toFixed(1)}s`; color = '#9fe6ff'; }
         else if (now < myBlindUntil) { title = 'BLINDED!'; color = '#ffffff'; }
-        lines.push(`Score ${game.myScore} / ${game.target}   Â·   Coins ${wallet.coins}`);
+        lines.push(`Score ${game.myScore} / ${game.target}   ·   Coins ${wallet.coins}`);
         break;
       }
       case 'end':

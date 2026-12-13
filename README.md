@@ -176,6 +176,31 @@ Vote for **The Backrooms** and everyone plays together against the **Stalker**, 
   - `escape.js`: the server side (Stalker AI, keys, doors, traps). Speeds and ranges are in `ESC` at its top.
   - `public/js/maps/backrooms.js` and `public/js/escape.js`: the browser side.
 
+## Sandbox mode
+
+Vote for **Sandbox** in the lobby. It is played in the Jungle Ruins for 10 minutes, then everyone goes back
+to the lobby.
+
+- Everyone starts as a **monster**. Open the menu (**X** in VR, **Tab** on desktop, **MENU** on phones) and
+  press **BE A MONKEY** or **BE A MONSTER** to switch sides at any time.
+- Monsters can only kill monkeys, never other monsters. All the usual monster moves work: rip limbs, carry,
+  throw into walls, pull heads off.
+- A dead monkey gets back up as a monkey after 3 seconds.
+- No points or coins are given in the sandbox. Flashlight, speed boots and jump boots are free.
+- Time limit: `SANDBOX_SECS` (default 600).
+
+## Monster shop (lobby menu: MONSTER tab)
+
+Monster gear is bought once and kept, and it works whenever you are the monster, in any mode.
+Click an item you own to turn it on or off.
+
+| Item | Cost | What it does |
+|---|---|---|
+| **Hammer Hand** | 500 | A hammer in your right hand. One hit flattens a monkey: VR, hit them with your right hand; desktop, click. |
+| **Chainsaw Head** | 1000 | A running chainsaw on top of your head. Touch a monkey with your head and they are cut up. |
+
+Owned gear is kept like coins: per device, for as long as the server keeps running. A redeploy clears it.
+
 ## The world (Sunset Farm)
 A farm that slowly turns from golden afternoon to dusk over the 5-minute hunt: lamps light up, fireflies come out and the birdsong turns into crickets.
 Hiding spots include the cornfield (walk in, it's taller than you), bushes, reeds around the pond, the barn's hay, the crate yard, the shed, the playground blocks and the pumpkin patch.
