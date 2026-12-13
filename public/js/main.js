@@ -956,10 +956,8 @@ voice.alreadyAllowed().then((ok) => { if (ok && voicePref !== 'off') voice.start
 
 // The admin's name: typing it shows the admin password box (the server checks the password).
 const isAdminName = (n) => n.trim().toLowerCase() === 'leolove565';
-function showAdminRow() { $('adminRow').style.display = isAdminName($('name').value) ? 'block' : 'none'; }
+// The owner password box is always shown (the server only accepts it with the owner's name).
 try { $('adminKey').value = localStorage.getItem('hp.adminKey') || ''; } catch { /* ignore */ }
-$('name').addEventListener('input', showAdminRow);
-showAdminRow();
 
 function join() {
   sfx.init();
@@ -968,7 +966,7 @@ function join() {
   me.name = ($('name').value.trim() || 'Player').slice(0, 16);
   try { localStorage.setItem('hp.name', me.name); } catch { /* ignore */ }
   const room = $('room').value.trim() || 'public';
-  const adminKey = isAdminName(me.name) ? $('adminKey').value : undefined;
+  const adminKey = $('adminKey').value || undefined;
   if (adminKey) { try { localStorage.setItem('hp.adminKey', adminKey); } catch { /* ignore */ } }
   net.connect(() => ({ t: 'hello', name: me.name, room, paint: myAvatar.getPaint(), token, look, adminKey }));
 }

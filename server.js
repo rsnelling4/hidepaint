@@ -718,6 +718,8 @@ function join(ws, m) {
       : !m.adminKey ? 'Type the admin password on the start screen'
       : 'Wrong admin password';
     send(ws, { t: 'event', kind: 'deny', msg });
+  } else if (!admin && m.adminKey) {
+    send(ws, { t: 'event', kind: 'deny', msg: `The owner password only works with the owner's name (you typed "${cleanName(m.name)}")` });
   } else if (!admin && isReservedName(cleanName(m.name))) {
     send(ws, { t: 'event', kind: 'deny', msg: 'That name is only for the owner - you joined as "Player"' });
   }
