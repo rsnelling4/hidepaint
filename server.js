@@ -152,13 +152,14 @@ const cleanName = (s) => String(s || '').replace(/[^\w \-.!?']/g, '').trim().sli
 // ---------------------------------------------------------------- admin
 // Only one name can be admin, and only with the secret password (ADMIN_KEY, set
 // on the host, never in the code). Anyone else using that name gets renamed.
-// No ADMIN_KEY set = nobody is admin.
+// No ADMIN_KEY set = the built-in password (only its hash is stored here).
 const ADMIN_NAME = (process.env.ADMIN_NAME || 'leolove565').toLowerCase();
 const ADMIN_KEY = process.env.ADMIN_KEY || '';
+const ADMIN_KEY_HASH = ADMIN_KEY ? null : Buffer.from('ffd33f577660793809c7070ed3509cdcaf1db683996f19fb10b96ca33268a5cb', 'hex');
 const sha = (v) => crypto.createHash('sha256').update(String(v)).digest();
 // Names only the admin can wear (anyone else typing one joins as "Player"), so nobody can fake the OWNER tag.
 const isReservedName = (name) => { const n = name.toLowerCase().replace(/[^a-z0-9]/g, ''); return n === ADMIN_NAME.replace(/[^a-z0-9]/g, '') || /owner|admin|moderator/.test(n); };
-const isAdminLogin = (name, key) => !!ADMIN_KEY && name.toLowerCase() === ADMIN_NAME && typeof key === 'string' && crypto.timingSafeEqual(sha(key), sha(ADMIN_KEY));
+const isAdminLogin = (name, key) => name.toLowerCase() === ADMIN_NAME && typeof key === 'string' && crypto.timingSafeEqual(sha(key), ADMIN_KEY_HASH || sha(ADMIN_KEY));
 // Banned players (by device token and by internet address). Kept in memory: a redeploy clears the list.
 const bans = new Map(); // ban id -> { name, token, ip, at }
 let nextBan = 1;
@@ -714,8 +715,7 @@ function join(ws, m) {
   send(ws, { t: 'welcome', id: p.id, room: room.name, cfg: CFG, shop: SHOP_ITEMS, monsterShop: MONSTER_ITEMS, map: room.map, seed: room.esc ? room.esc.seed : undefined, admin, name });
   if (admin) adminInfo(p);
   if (!admin && cleanName(m.name).toLowerCase() === ADMIN_NAME) {
-    const msg = !ADMIN_KEY ? 'Admin is off: ADMIN_KEY is not set on the server'
-      : !m.adminKey ? 'Type the admin password on the start screen'
+    const msg = !m.adminKey ? 'Type the admin password on the start screen'
       : 'Wrong admin password';
     send(ws, { t: 'event', kind: 'deny', msg });
   } else if (!admin && m.adminKey) {

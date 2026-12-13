@@ -262,7 +262,7 @@ Open the same link in the phone's browser and tap **Play on phone / tablet** (ho
 ## Admin panel
 Only the player named **leolove565** can be admin, and only with the admin password. The password is the
 `ADMIN_KEY` environment variable on the server (on Render: the service, then **Environment**, then add
-`ADMIN_KEY`). It is never in the code. With no `ADMIN_KEY` set, nobody is admin. Anyone else who types that
+`ADMIN_KEY`). With no `ADMIN_KEY` set, a built-in password is used (only its hash is in the code); setting `ADMIN_KEY` replaces it. Anyone else who types that
 name (or a name with "owner", "admin" or "moderator" in it) joins as "Player".
 
 - The admin wears a gold **OWNER** tag over their head that everyone else can see. Only the server can turn it on, so nobody can fake it.
