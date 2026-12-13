@@ -11,6 +11,9 @@ import { makeFigure, SKINS, HATS, EXTRAS } from './avatar.js';
 export const FURS = ['#7a5230', '#4a3020', '#c08a40', '#8a8a8a', '#2a2a2a', '#e8e8e0', '#c0602a', '#5a7a3a'];
 const W = 1024, H = 900;
 const TABS = [['map', 'MAP VOTE'], ['shop', 'SHOP'], ['monster', 'MONSTER'], ['look', 'LOOK']];
+const ADMIN_TAB = ['admin', 'ADMIN']; // only the admin (owner) sees it
+export const ADMIN_SPEEDS = [1, 1.5, 2, 3, 5];
+const ADMIN_ROWS = 4; // players per page on the ADMIN tab
 
 // Word-wrapped text (left aligned) for the shop cards.
 function wrapText(ctx, text, x, y, maxW, lineH) {
@@ -51,6 +54,7 @@ export class LobbyMenu {
     this.hover = null;
     this.hits = [];
     this.key = '';
+    this.adminPage = 0;
     // preview monkey
     this.preview = makeFigure(avatarMaterial);
     this.preview.visible = false;
@@ -101,7 +105,7 @@ export class LobbyMenu {
   */
   draw(st) {
     const hov = this.hover ? JSON.stringify(this.hover) : '';
-    const key = JSON.stringify([this.tab, st.owned, st.equip, st.role, st.sandbox, st.votes, st.myVote, st.inHub, st.currentMap, Math.ceil(st.left / 1000), st.phase, st.coins, [...st.gear], st.look, st.fur, st.vr, st.note, hov, st.players]);
+    const key = JSON.stringify([this.tab, st.owned, st.equip, st.role, st.sandbox, st.votes, st.myVote, st.inHub, st.currentMap, Math.ceil(st.left / 1000), st.phase, st.coins, [...st.gear], st.look, st.fur, st.vr, st.note, hov, st.players, st.admin, st.adminData, st.adminSpeed, st.lockedTabs, this.adminPage]);
     if (key === this.key) return;
     this.key = key;
     const { ctx } = this;
@@ -114,13 +118,15 @@ export class LobbyMenu {
     ctx.strokeStyle = 'rgba(255, 225, 77, 0.6)'; ctx.lineWidth = 4; ctx.stroke();
 
     // tabs
-    TABS.forEach(([id, label], i) => {
-      const x = 24 + i * 196, tw = 186;
+    const tabs = st.admin ? [...TABS, ADMIN_TAB] : TABS;
+    const step = st.admin ? 160 : 196, tw = step - 10;
+    tabs.forEach(([id, label], i) => {
+      const x = 24 + i * step, isAdmin = id === 'admin', locked = st.lockedTabs && !isAdmin; // mid-round only ADMIN works
       button(x, 24, tw, 74, { tab: id }, (hv) => {
-        ctx.fillStyle = this.tab === id ? '#ffe14d' : hv ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.08)';
+        ctx.fillStyle = this.tab === id ? (isAdmin ? '#ffb020' : '#ffe14d') : hv && !locked ? 'rgba(255,255,255,0.18)' : isAdmin ? 'rgba(255,176,32,0.25)' : 'rgba(255,255,255,0.08)';
         ctx.beginPath(); ctx.roundRect(x, 24, tw, 74, 20); ctx.fill();
-        ctx.fillStyle = this.tab === id ? '#14181a' : '#fff';
-        ctx.font = 'bold 28px system-ui, sans-serif'; ctx.textAlign = 'center';
+        ctx.fillStyle = this.tab === id ? '#14181a' : locked ? '#667' : '#fff';
+        ctx.font = `bold ${st.admin ? 24 : 28}px system-ui, sans-serif`; ctx.textAlign = 'center';
         ctx.fillText(id === 'map' && st.sandbox ? 'SANDBOX' : label, x + tw / 2, 71);
       });
     });
@@ -134,12 +140,14 @@ export class LobbyMenu {
     let status;
     if (st.inHub) status = st.phase === 'countdown' ? `Voting ends in ${Math.ceil(st.left / 1000)}s` : `Waiting for players (${st.players}/${st.min}) - vote now!`;
     else status = st.phase === 'countdown' ? `Next round in ${Math.ceil(st.left / 1000)}s` : 'Between rounds';
+    if (this.tab === 'admin') status = 'ADMIN - only you can see this tab';
     ctx.fillText(st.note || status, 40, 140);
 
     const top = 170;
     if (this.tab === 'map') this.drawMaps(ctx, st, top, button);
     else if (this.tab === 'shop') this.drawShop(ctx, st, top, button);
     else if (this.tab === 'monster') this.drawMonster(ctx, st, top, button);
+    else if (this.tab === 'admin') this.drawAdmin(ctx, st, top, button);
     else this.drawLook(ctx, st, top, button);
 
     // close
@@ -286,6 +294,62 @@ export class LobbyMenu {
         }
       });
     });
+  }
+
+  // The admin's tools: your speed, push / kill players, ban and unban.
+  drawAdmin(ctx, st, top, button) {
+    const data = st.adminData || {}, players = data.players || [], bans = data.bans || [];
+    const btn = (x, y, w, h, label, action, color, on = false, size = 30) => button(x, y, w, h, action, (hv) => {
+      ctx.fillStyle = on ? '#7dff8a' : hv ? '#ffe14d' : color;
+      ctx.beginPath(); ctx.roundRect(x, y, w, h, 14); ctx.fill();
+      ctx.fillStyle = on || hv ? '#0b1a0e' : '#fff';
+      ctx.font = `bold ${size}px system-ui, sans-serif`; ctx.textAlign = 'center';
+      ctx.fillText(label, x + w / 2, y + h / 2 + size * 0.36);
+    });
+    const fit = (text, maxW) => { let t = text; while (t.length > 1 && ctx.measureText(t).width > maxW) t = t.slice(0, -1); return t === text ? t : t + '…'; };
+    // your speed
+    ctx.textAlign = 'left'; ctx.fillStyle = '#ccd'; ctx.font = 'bold 32px system-ui, sans-serif';
+    ctx.fillText('Your speed', 40, top + 42);
+    ADMIN_SPEEDS.forEach((v, i) => btn(250 + i * 148, top, 134, 62, `${v}x`, { admin: { act: 'speed', speed: v } }, '#2e3a5a', st.adminSpeed === v));
+    // everyone
+    btn(40, top + 80, (W - 100) / 2, 62, 'PUSH EVERYONE', { admin: { act: 'pushall' } }, '#2a4a7a');
+    btn(60 + (W - 100) / 2, top + 80, (W - 100) / 2, 62, 'KILL EVERYONE', { admin: { act: 'killall' } }, '#7a1a1a');
+    // players, a page at a time
+    const pages = Math.max(1, Math.ceil(players.length / ADMIN_ROWS));
+    if (this.adminPage >= pages) this.adminPage = pages - 1;
+    let y = top + 168;
+    ctx.textAlign = 'left'; ctx.fillStyle = '#ffd34d'; ctx.font = 'bold 30px system-ui, sans-serif';
+    ctx.fillText(`Players (${players.length})`, 40, y + 30);
+    if (pages > 1) {
+      ctx.textAlign = 'center'; ctx.fillStyle = '#ccd'; ctx.font = '26px system-ui, sans-serif';
+      ctx.fillText(`${this.adminPage + 1}/${pages}`, W - 160, y + 30);
+      btn(W - 280, y - 4, 70, 48, '<', { admin: { act: 'page', page: (this.adminPage + pages - 1) % pages } }, '#3a4a42');
+      btn(W - 110, y - 4, 70, 48, '>', { admin: { act: 'page', page: (this.adminPage + 1) % pages } }, '#3a4a42');
+    }
+    y += 52;
+    if (!players.length) { ctx.textAlign = 'left'; ctx.fillStyle = '#889'; ctx.font = '28px system-ui, sans-serif'; ctx.fillText('No other players in this room', 40, y + 38); }
+    for (const [id, name, role] of players.slice(this.adminPage * ADMIN_ROWS, (this.adminPage + 1) * ADMIN_ROWS)) {
+      ctx.textAlign = 'left'; ctx.fillStyle = '#fff'; ctx.font = 'bold 32px system-ui, sans-serif';
+      ctx.fillText(fit(name, 270), 40, y + 38);
+      ctx.fillStyle = role === 'monster' ? '#ff6a5a' : role === 'spectator' ? '#889' : '#7dff8a'; ctx.font = '24px system-ui, sans-serif';
+      ctx.fillText(role === 'spectator' ? 'ghost' : role, 320, y + 37);
+      btn(W - 540, y, 150, 54, 'PUSH', { admin: { act: 'push', id } }, '#2a4a7a', false, 28);
+      btn(W - 375, y, 150, 54, 'KILL', { admin: { act: 'kill', id } }, '#7a1a1a', false, 28);
+      btn(W - 210, y, 150, 54, 'BAN', { admin: { act: 'ban', id } }, '#4a1a5a', false, 28);
+      y += 62;
+    }
+    // banned (the newest two; unban them to see more)
+    y = top + 220 + ADMIN_ROWS * 62 + 14;
+    ctx.textAlign = 'left'; ctx.fillStyle = '#ffd34d'; ctx.font = 'bold 30px system-ui, sans-serif';
+    ctx.fillText(`Banned (${bans.length})`, 40, y + 30);
+    y += 44;
+    if (!bans.length) { ctx.fillStyle = '#889'; ctx.font = '26px system-ui, sans-serif'; ctx.fillText('Nobody', 40, y + 34); }
+    for (const [ban, name] of bans.slice(-2).reverse()) {
+      ctx.textAlign = 'left'; ctx.fillStyle = '#ccc'; ctx.font = '30px system-ui, sans-serif';
+      ctx.fillText(fit(name, 500), 40, y + 36);
+      btn(W - 230, y, 170, 50, 'UNBAN', { admin: { act: 'unban', ban } }, '#2a4a3a', false, 26);
+      y += 56;
+    }
   }
 
   drawLook(ctx, st, top, button) {

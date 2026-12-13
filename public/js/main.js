@@ -18,7 +18,6 @@ import { EscapeClient } from './escape.js';
 import { TouchControls, isTouchDevice } from './touch.js';
 import { Gore } from './gore.js';
 import { SandboxStand } from './sandbox.js';
-import { AdminPanel } from './admin.js';
 
 const $ = (id) => document.getElementById(id);
 const UP = new THREE.Vector3(0, 1, 0);
@@ -92,8 +91,7 @@ const inventory = new Inventory(camera);
 const scoreboard = new Scoreboard(camera);
 const shop = new Shop(scene);
 const fx = new Fx(scene);
-const adminPanel = new AdminPanel(scene); // only ever opens for the admin
-let adminSpeed = 1, adminListAt = 0;
+let adminSpeed = 1, adminListAt = 0, adminData = { players: [], bans: [] }; // the ADMIN tab of the menu (admin only)
 const gore = new Gore(scene); // bodies, bones and blood left behind until the round ends
 const stand = new SandboxStand(scene); // sandbox: BE A MONSTER / BE A MONKEY / + NPC MONKEY buttons
 fx.onKeep = (o) => gore.items.push(o); // ripped-off limbs and heads stay where they land
@@ -158,6 +156,14 @@ let autoMenu = true; // open the menu by itself when you arrive in the lobby
 const menuAllowed = () => joined && me.id && (game.phase === 'lobby' || game.phase === 'countdown' || (game.sandbox && game.phase === 'hunt')) && !paint.active && !shop.open; // sandbox: pick your side any time
 function toggleMenu(tab) {
   if (menu.open) { menu.hide(); sfx.click(); return; }
+  if (tab === 'admin' && me.admin && !paint.active && !shop.open) { // the admin's tab opens any time
+    updateHead();
+    menu.show(head, fwd, 'admin', rig.position.y);
+    net.send({ t: 'admin', act: 'list' });
+    adminListAt = performance.now();
+    sfx.pick();
+    return;
+  }
   if (!menuAllowed()) { flashMsg('The menu opens in the lobby and between rounds'); return; }
   updateHead();
   menu.show(head, fwd, tab || (world.id === LOBBY || game.sandbox ? 'map' : 'shop'), rig.position.y); // sandbox: opens on pick-your-side
@@ -166,7 +172,13 @@ function toggleMenu(tab) {
 function menuClick(a) {
   if (!a) return;
   if (a.close) { menu.hide(); sfx.click(); return; }
-  if (a.tab) { menu.tab = a.tab; sfx.click(); return; }
+  if (a.tab) {
+    if (a.tab !== 'admin' && !menuAllowed()) { flashMsg('The other tabs open in the lobby and between rounds'); sfx.deny(); return; }
+    menu.tab = a.tab; sfx.click();
+    if (a.tab === 'admin') { net.send({ t: 'admin', act: 'list' }); adminListAt = performance.now(); }
+    return;
+  }
+  if (a.admin) { adminAct(a.admin); return; }
   if (a.vote) { vote(a.vote); return; }
   if (a.item) {
     if (!me.id) return;
@@ -409,7 +421,7 @@ function updateFlight(dt) {
   resolveCollision(p, HEAD_RADIUS, world.colliders, feet, headH);
   const hs = Math.hypot(f.v.x, f.v.z);
   if (Math.hypot(p.x - wx, p.z - wz) > 0.01) {
-    if (hs > SPLAT_SPEED && me.role === 'hider') {
+    if (hs > SPLAT_SPEED && me.role === 'hider' && !f.push) { // a push never kills
       const nl = Math.hypot(p.x - wx, p.z - wz) || 1;
       net.send({ t: 'splat', at: [p.x, feet + 1.1, p.z].map((c) => Math.round(c * 100) / 100), n: [(p.x - wx) / nl, (p.z - wz) / nl] });
       sfx.rip(p.x, feet + 1, p.z); haptic(1, 400);
@@ -451,6 +463,11 @@ function getRemote(id) {
     r.bubble.visible = false;
     r.bubble.userData.bubble = true;
     r.avatar.headGroup.add(r.bubble);
+    r.ownerTag = new THREE.Sprite(ownerTagMat);
+    r.ownerTag.scale.set(0.5, 0.125, 1);
+    r.ownerTag.position.y = 0.36;
+    r.ownerTag.visible = false;
+    r.avatar.headGroup.add(r.ownerTag);
     scene.add(r.avatar.root);
     remotes.set(id, r);
   }
@@ -466,6 +483,16 @@ function removeRemote(id) {
   remotes.delete(id);
 }
 // Speech bubble texture (drawn once)
+// The OWNER name tag over the admin's head (only the server can turn it on).
+const ownerTagMat = (() => {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 64;
+  const g = c.getContext('2d');
+  g.fillStyle = 'rgba(20, 14, 4, 0.85)'; g.beginPath(); g.roundRect(4, 4, 248, 56, 18); g.fill();
+  g.strokeStyle = '#ffd34d'; g.lineWidth = 5; g.stroke();
+  g.fillStyle = '#ffd34d'; g.font = 'bold 40px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText('OWNER', 128, 34);
+  return new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false, transparent: true });
+})();
 const bubbleMat = (() => {
   const c = document.createElement('canvas'); c.width = c.height = 128;
   const g = c.getContext('2d');
@@ -484,7 +511,7 @@ net.on('welcome', (m) => {
   me.id = m.id;
   me.admin = !!m.admin;
   if (m.name) me.name = m.name;
-  if (me.admin) setTimeout(() => flashMsg(`Admin: ${renderer.xr.isPresenting ? 'hold B' : touch.enabled ? 'ADMIN button' : 'press O'} for the admin panel`, 5000), 1500);
+  if (me.admin) setTimeout(() => flashMsg(`Admin: ${renderer.xr.isPresenting ? 'hold B' : touch.enabled ? 'ADMIN button' : 'press O'} for the admin menu`, 5000), 1500);
   if (m.cfg) cfg = m.cfg;
   if (m.shop) shopItems = m.shop;
   if (m.monsterShop) monsterItems = m.monsterShop;
@@ -495,7 +522,7 @@ net.on('welcome', (m) => {
 });
 net.on('look', (m) => getRemote(m.id).avatar.setLook(m.look));
 net.on('full', () => flashMsg('That room is full. Try another room name.', 8000));
-net.on('admin', (m) => { adminPanel.data = m; });
+net.on('admin', (m) => { adminData = m; });
 net.on('banned', () => {
   net.stopped = true;
   me.id = null;
@@ -527,7 +554,7 @@ net.on('game', (m) => {
   game.sandbox = !!m.sandbox;
   escape.sync(m.esc);
   const seen = new Set();
-  for (const [id, name, role, score, ready, voted, limbs = 15, eq = 0] of m.players) {
+  for (const [id, name, role, score, ready, voted, limbs = 15, eq = 0, , owner = 0] of m.players) {
     if (role === 'hider') game.hiders++;
     if (ready) game.ready++;
     if (id === me.id) {
@@ -541,6 +568,7 @@ net.on('game', (m) => {
     }
     const r = getRemote(id);
     r.name = name;
+    r.ownerTag.visible = !!owner; // the admin wears an OWNER tag
     if (r.avatar.limbs !== limbs) r.avatar.setLimbs(limbs);
     if (r.role !== role) { r.role = role; r.avatar.setRole(role); }
     r.avatar.setGear(eq); // hammer hand / chainsaw head (shown while they're the monster)
@@ -559,7 +587,7 @@ net.on('game', (m) => {
     if (game.phase === 'end') sfx.win();
     if (game.phase !== 'end') scoreboard.hide();
     if (['lobby', 'countdown', 'shop', 'hide'].includes(game.phase)) gore.clear(); // new round: clean up the bodies
-    if (game.phase !== 'lobby' && game.phase !== 'countdown') menu.hide();
+    if (game.phase !== 'lobby' && game.phase !== 'countdown' && menu.tab !== 'admin') menu.hide();
     if (game.phase === 'shop' && (me.role === 'hider' || me.role === 'monster')) {
       if (paint.active) paint.close();
       updateHead();
@@ -644,6 +672,10 @@ net.on('fx', (m) => {
     else { const r = remotes.get(m.id); if (r) { r.heldBy = m.by; r.holdHand = m.hand; } }
     if (m.by === me.id) setHolding(m.id, m.hand);
     if (m.id !== me.id && m.by !== me.id) sfx.swipe();
+  } else if (m.kind === 'pushed') { // the owner shoved someone (nobody gets hurt)
+    const v = new THREE.Vector3().fromArray(m.v);
+    if (myBots.has(m.id)) myBots.get(m.id).flight = { v, until: now + 3500 }; // my NPC monkey
+    if (m.id === me.id) { flight = { v, until: now + 3500, push: true }; sfx.swipe(); haptic(1, 200); flashMsg('The OWNER pushed you!', 2000); }
   } else if (m.kind === 'release' || m.kind === 'thrown') {
     if (m.kind === 'thrown' && myBots.has(m.id)) myBots.get(m.id).flight = { v: new THREE.Vector3().fromArray(m.v), until: now + 3500 }; // my NPC monkey
     if (m.id === me.id) {
@@ -1158,11 +1190,11 @@ function updateLocal(dt) {
     if (menu.open || (menuAllowed() && presenting)) toggleMenu(); // VR: X opens the lobby menu
     else useRadar();
   }
-  if (inp.adminEdge && joined) { toggleAdmin(true); haptic(0.4, 40); }
+  if (inp.adminEdge && joined) { toggleAdmin(); haptic(0.4, 40); }
   // VR: left stick click picks an item, right trigger uses it
   if (presenting && inp.cycleEdge && joined) cycleItem();
   if (inp.muteEdge && joined) toggleMute();
-  if (presenting && inp.triggerEdge && joined && !paint.active && !shop.open && game.phase === 'hunt') {
+  if (presenting && inp.triggerEdge && joined && !paint.active && !shop.open && !menu.open && game.phase === 'hunt') {
     const it = selected || firstItem();
     if (it) useItem(it);
   }
@@ -1265,7 +1297,7 @@ function gripPress(hand, presenting) {
 function updateStand(now) {
   if (!stand.visible) return;
   stand.update(now);
-  if (!joined || !me.id || !game.sandbox || game.phase !== 'hunt' || menu.open || adminPanel.open || paint.active) return;
+  if (!joined || !me.id || !game.sandbox || game.phase !== 'hunt' || menu.open || paint.active) return;
   let id = null;
   if (renderer.xr.isPresenting) id = stand.touch(lPos) || stand.touch(rPos);
   else if (inp.triggerEdge && aimRay()) id = stand.pick(raycaster);
@@ -1694,48 +1726,27 @@ function partAt(r, x, y, z) {
   const side = (x - r.head.x) * Math.cos(r.yaw) - (z - r.head.z) * Math.sin(r.yaw) < 0 ? 'L' : 'R';
   return (rel < 0.42 && !r.avatar.legless ? 'leg' : 'arm') + side; // VR players have no legs
 }
-function toggleAdmin(onHand = false) {
+// The admin menu is the ADMIN tab of the lobby menu (hold B in VR, O on desktop, ADMIN on phones).
+function toggleAdmin() {
   if (!me.admin) {
     if (isAdminName($('name').value)) { flashMsg('Not logged in as admin - check the admin password on the start screen', 4000); sfx.deny(); }
     return;
   }
-  if (adminPanel.open) { adminPanel.hide(); sfx.click(); return; }
+  if (menu.open && menu.tab === 'admin') { menu.hide(); sfx.click(); return; }
   if (paint.active) paint.close(); // Y or B on its own toggles the paint booth
-  menu.hide();
-  updateHead();
-  const hand = onHand && hands.left;
-  if (hand) adminPanel.showOnHand(hand.grip, head);
-  else adminPanel.show(head, fwd, touch.enabled ? 0.75 : 0.95);
-  net.send({ t: 'admin', act: 'list' });
-  adminListAt = performance.now();
-  sfx.pick();
+  if (menu.open) menu.hide();
+  toggleMenu('admin');
 }
 function adminAct(a) {
   sfx.click();
-  if (a.act === 'close') { adminPanel.hide(); return; }
   if (a.act === 'speed') { adminSpeed = a.speed; flashMsg(`Speed ${a.speed}x`, 1500); return; }
+  if (a.act === 'page') { menu.adminPage = a.page; return; }
   net.send({ t: 'admin', act: a.act, id: a.id, ban: a.ban });
   if (a.act === 'killall') flashMsg('Killed everyone else', 2000);
+  if (a.act === 'pushall') flashMsg('Pushed everyone away', 2000);
 }
 function updateInteraction(now) {
-  if (adminPanel.open) {
-    if (!me.admin) { adminPanel.hide(); return; }
-    if (adminPanel.hand) adminPanel.follow(head); // stays on the left hand
-    const src = aimRay();
-    const presenting = renderer.xr.isPresenting;
-    adminPanel.hover = src ? adminPanel.pick(raycaster) : null;
-    if (presenting && src && src !== camera) {
-      if (laser.parent !== src) src.add(laser);
-      const hit = raycaster.intersectObject(adminPanel.mesh, false)[0];
-      laser.scale.z = hit ? hit.distance : 3;
-      laser.material.color.set(0xffd34d);
-      laser.visible = true;
-    } else laser.visible = false;
-    if (inp.triggerEdge && adminPanel.hover) adminAct(adminPanel.hover);
-    if (now - adminListAt > 2000) { adminListAt = now; net.send({ t: 'admin', act: 'list' }); }
-    if (adminPanel.open) adminPanel.draw({ speed: adminSpeed, note: now < flash.until ? flash.text : '' });
-    return;
-  }
+  if (menu.open && menu.tab === 'admin' && !me.admin) menu.hide();
   if (autoMenu && menuAllowed() && world.id === LOBBY && !menu.open) { autoMenu = false; toggleMenu('map'); }
   if (menu.open) {
     const src = aimRay();
@@ -1749,12 +1760,14 @@ function updateInteraction(now) {
       laser.visible = true;
     } else laser.visible = false;
     if (inp.triggerEdge && menu.hover) menuClick(menu.hover);
+    if (menu.open && menu.tab === 'admin' && now - adminListAt > 2000) { adminListAt = now; net.send({ t: 'admin', act: 'list' }); }
     if (menu.open) {
       menu.draw({
         maps: VOTABLE.map((id) => ({ id, ...MAPS[id] })), votes: game.votes, myVote, inHub: world.id === LOBBY, currentMap: world.id,
         left: game.endsAt - now, phase: game.phase, items: shopItems, coins: wallet.coins, gear: wallet.gear, look, fur,
         vr: presenting, note: now < flash.until ? flash.text : '', players: game.total, min: game.min,
         sandbox: game.sandbox && game.phase === 'hunt', role: me.role, monsterItems, owned: wallet.owned || [], equip: wallet.equip || [],
+        admin: me.admin, adminData, adminSpeed, lockedTabs: !menuAllowed(),
       });
     }
     return;
@@ -2019,7 +2032,7 @@ function voiceInfo(id) {
 function updateTouch() {
   if (!touch.enabled) return;
   touch.update({
-    paint: paint.active, shop: shop.open, menu: menu.open || adminPanel.open, menuAllowed: menuAllowed(), role: me.role, gear: inRound() ? wallet.gear : new Set(),
+    paint: paint.active, shop: shop.open, menu: menu.open, menuAllowed: menuAllowed(), role: me.role, gear: inRound() ? wallet.gear : new Set(),
     speed: hasGear('speed') && me.role !== 'spectator', flash: hasGear('flash') && me.role !== 'spectator', flashOn,
     canGrab: !!me.id && (me.role === 'monster' ? !!holding.id || !!pickupTarget('r', false) : !!items.heldBy(me.id) || !!grabTarget()),
     holding: !!holding.id, admin: me.admin,
@@ -2136,7 +2149,7 @@ const preview = {
   cam: qs.has('cam') ? qs.get('cam').split(',').map(Number) : null,
 };
 
-if (qs.has('debug')) window.__hp = { setPitch: (v) => { pitch = v; camera.rotation.x = v; }, net, stand, myBots, vrCal, arms, updateArms, handPush, hands, myAvatar, vrBody, touch, paint, gore, adminPanel, adminAct, toggleAdmin, get adminSpeed() { return adminSpeed; }, get carry() { return carry; }, get holding() { return holding; }, get flight() { return flight; }, escape, partAt, tag: (id, part) => net.send({ t: 'tag', id, part }), fxCount: () => fx.live.length, get limbs() { return me.limbs; }, menu, menuClick, toggleMenu, vote, loadMap, get world() { return world; }, get look() { return look; }, get myVote() { return myVote; }, voice, roleItems, radar, st: () => ({ myFrozenUntil, myBlindUntil, myCloakUntil, flashOn, now: performance.now() }), shop, wallet, useItem, shopClick, fx, items, grabOrDrop, grabTarget, teleport, me, rig, camera, head, renderer, game, useRadar, scoreboard, body, keys, remotes, toggleFlash: (on) => { flashOn = on; } };
+if (qs.has('debug')) window.__hp = { setPitch: (v) => { pitch = v; camera.rotation.x = v; }, net, stand, myBots, vrCal, arms, updateArms, handPush, hands, myAvatar, vrBody, touch, paint, gore, adminAct, get adminData() { return adminData; }, toggleAdmin, get adminSpeed() { return adminSpeed; }, get carry() { return carry; }, get holding() { return holding; }, get flight() { return flight; }, escape, partAt, tag: (id, part) => net.send({ t: 'tag', id, part }), fxCount: () => fx.live.length, get limbs() { return me.limbs; }, menu, menuClick, toggleMenu, vote, loadMap, get world() { return world; }, get look() { return look; }, get myVote() { return myVote; }, voice, roleItems, radar, st: () => ({ myFrozenUntil, myBlindUntil, myCloakUntil, flashOn, now: performance.now() }), shop, wallet, useItem, shopClick, fx, items, grabOrDrop, grabTarget, teleport, me, rig, camera, head, renderer, game, useRadar, scoreboard, body, keys, remotes, toggleFlash: (on) => { flashOn = on; } };
 
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {

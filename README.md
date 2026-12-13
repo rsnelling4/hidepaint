@@ -263,11 +263,14 @@ Open the same link in the phone's browser and tap **Play on phone / tablet** (ho
 Only the player named **leolove565** can be admin, and only with the admin password. The password is the
 `ADMIN_KEY` environment variable on the server (on Render: the service, then **Environment**, then add
 `ADMIN_KEY`). It is never in the code. With no `ADMIN_KEY` set, nobody is admin. Anyone else who types that
-name joins as "Player".
+name (or a name with "owner", "admin" or "moderator" in it) joins as "Player".
+
+- The admin wears a gold **OWNER** tag over their head that everyone else can see. Only the server can turn it on, so nobody can fake it.
 
 - Type `leolove565` as your name on the start screen: an **Admin password** box appears. The password is
   remembered on that device.
-- Open the panel with **hold B** (VR, it appears on your left hand; a quick tap of B is still paint), **O** (desktop) or the **ADMIN** button (phone).
+- The admin tools are the **ADMIN** tab of the menu. It opens any time, even mid-round (then the other tabs stay locked): **hold B** (VR; a quick tap of B is still paint), **O** (desktop), the **ADMIN** button (phone), or click the ADMIN tab when the menu is open.
+- **PUSH** a player, or **PUSH EVERYONE**: shoves them up and away from you. Nobody gets hurt.
 - **Your speed**: 1x, 1.5x, 2x, 3x or 5x walking speed (just for you).
 - **KILL** one player, or **KILL EVERYONE ELSE**. Their head comes off. In a round a hider becomes a ghost,
   and killing the monster ends the round (hiders win). In the lobby they get back up.

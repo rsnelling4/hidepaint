@@ -16,6 +16,7 @@ const FAST = process.env.FAST === '1'; // short timers for testing
 
 const CFG = {
   MIN_PLAYERS: Number(process.env.MIN_PLAYERS) || 2,
+  PUSH_SPEED: 9, PUSH_UP: 5,     // admin PUSH: how hard (m/s sideways, m/s up)
   MAX_PLAYERS: 12,               // 1 monster + up to 11 hiders
   COUNTDOWN: FAST ? 2 : 10,      // seconds before a round starts
   VOTE: Number(process.env.VOTE_SECS) || (FAST ? 4 : 30), // lobby: map vote before a match (ends early once everyone voted)
@@ -155,6 +156,8 @@ const cleanName = (s) => String(s || '').replace(/[^\w \-.!?']/g, '').trim().sli
 const ADMIN_NAME = (process.env.ADMIN_NAME || 'leolove565').toLowerCase();
 const ADMIN_KEY = process.env.ADMIN_KEY || '';
 const sha = (v) => crypto.createHash('sha256').update(String(v)).digest();
+// Names only the admin can wear (anyone else typing one joins as "Player"), so nobody can fake the OWNER tag.
+const isReservedName = (name) => { const n = name.toLowerCase().replace(/[^a-z0-9]/g, ''); return n === ADMIN_NAME.replace(/[^a-z0-9]/g, '') || /owner|admin|moderator/.test(n); };
 const isAdminLogin = (name, key) => !!ADMIN_KEY && name.toLowerCase() === ADMIN_NAME && typeof key === 'string' && crypto.timingSafeEqual(sha(key), sha(ADMIN_KEY));
 // Banned players (by device token and by internet address). Kept in memory: a redeploy clears the list.
 const bans = new Map(); // ban id -> { name, token, ip, at }
@@ -362,8 +365,8 @@ function broadcastGame(room) {
     map: room.map,
     votes: room.map === LOBBY ? voteCounts(room) : null,
     esc: isEscape(room) ? Escape.state(room) : undefined, // the Backrooms: maze seed, keys found, tripped wires, who got out
-    // [id, name, role, score, ready in the shop, map voted for, limbs left, monster gear on (1 hammer, 2 chainsaw)]
-    players: [...room.players.values()].map((p) => [p.id, p.name, p.role, p.score, p.ready ? 1 : 0, room.votes.get(p.id) || '', p.limbs, equipMask(p), p.bot ? 1 : 0]),
+    // [id, name, role, score, ready in the shop, map voted for, limbs left, monster gear on (1 hammer, 2 chainsaw), NPC, owner (the admin)]
+    players: [...room.players.values()].map((p) => [p.id, p.name, p.role, p.score, p.ready ? 1 : 0, room.votes.get(p.id) || '', p.limbs, equipMask(p), p.bot ? 1 : 0, p.admin ? 1 : 0]),
     sandbox: isSandbox(room) || undefined,
   });
 }
@@ -676,7 +679,7 @@ function join(ws, m) {
   const token = typeof m.token === 'string' && /^[a-z0-9]{8,40}$/.test(m.token) ? m.token : '';
   let name = cleanName(m.name);
   const admin = isAdminLogin(name, m.adminKey);
-  if (!admin && name.toLowerCase() === ADMIN_NAME) name = 'Player'; // that name is reserved for the admin
+  if (!admin && isReservedName(name)) name = 'Player'; // the admin's name (and "owner", "admin") are reserved
   if (!admin && isBanned(token, ws.ip)) {
     send(ws, { t: 'banned' });
     ws.close();
@@ -715,6 +718,8 @@ function join(ws, m) {
       : !m.adminKey ? 'Type the admin password on the start screen'
       : 'Wrong admin password';
     send(ws, { t: 'event', kind: 'deny', msg });
+  } else if (!admin && isReservedName(cleanName(m.name))) {
+    send(ws, { t: 'event', kind: 'deny', msg: 'That name is only for the owner - you joined as "Player"' });
   }
   wallet(p);
   for (const o of room.players.values()) {
@@ -922,6 +927,18 @@ function handle(p, m) {
           send(o.ws, { t: 'banned' });
           o.ws.close();
         }
+      } else if (m.act === 'push' || m.act === 'pushall') {
+        // shove them away from you (up and out); nobody gets hurt
+        const ids = m.act === 'pushall' ? [...room.players.keys()].filter((id) => id !== p.id) : [m.id];
+        for (const id of ids) {
+          const o = room.players.get(id);
+          if (!o || o === p || o.role === 'spectator' || holdOf(room, o.id)) continue;
+          let dx = o.pos[0] - p.pos[0], dz = o.pos[2] - p.pos[2];
+          const d = Math.hypot(dx, dz);
+          if (d < 0.05) { const a = Math.random() * Math.PI * 2; dx = Math.cos(a); dz = Math.sin(a); } else { dx /= d; dz /= d; }
+          broadcast(room, { t: 'fx', kind: 'pushed', id: o.id, by: p.id, v: [r2(dx * CFG.PUSH_SPEED), CFG.PUSH_UP, r2(dz * CFG.PUSH_SPEED)] });
+        }
+        if (m.act === 'push') { const o = room.players.get(m.id); if (o) send(p.ws, { t: 'event', kind: 'info', msg: `You pushed ${o.name}` }); }
       } else if (m.act === 'unban') {
         bans.delete(m.ban);
       }
